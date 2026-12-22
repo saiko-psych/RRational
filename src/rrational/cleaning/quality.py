@@ -201,6 +201,17 @@ def detect_time_gaps(
         return empty
 
 
+def fixpeaks_to_rr_indices(indices, n_rr: int) -> list[int]:
+    """Map NeuroKit2 ``signal_fixpeaks`` artifact indices to RR indices.
+
+    NK2 indexes peaks, and peak ``k`` ends the interval ``rr[k - 1]``. Indices
+    without a real RR interval are dropped (peak 0 is a synthetic value).
+    """
+    if indices is None:
+        return []
+    return sorted({int(k) - 1 for k in indices if 1 <= int(k) <= n_rr})
+
+
 def detect_artifacts_fixpeaks(rr_values: list[int], sampling_rate: int = 1000) -> dict:
     """Detect and correct artifacts using NeuroKit2's Kubios algorithm.
 
@@ -276,16 +287,7 @@ def detect_artifacts_fixpeaks(rr_values: list[int], sampling_rate: int = 1000) -
             elif not isinstance(indices, list):
                 indices = []
             artifacts[key] = len(indices)
-            # Map peaks-space index k -> RR-space index k-1, keeping only
-            # indices that are valid positions in rr_values.
-            for raw_idx in indices:
-                try:
-                    idx_int = int(raw_idx)
-                except (TypeError, ValueError):
-                    continue
-                rr_idx = idx_int - 1
-                if 0 <= rr_idx < len(rr_values):
-                    artifact_indices.add(rr_idx)
+            artifact_indices.update(fixpeaks_to_rr_indices(indices, len(rr_values)))
 
         total_artifacts = sum(artifacts.values())
         artifact_ratio = total_artifacts / len(rr_values) if rr_values else 0

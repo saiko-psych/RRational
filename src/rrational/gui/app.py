@@ -601,6 +601,8 @@ def cached_artifact_detection(
     try:
         import numpy as np
 
+        from rrational.cleaning.quality import fixpeaks_to_rr_indices
+
         # Initialize diagnostic_bytes for all methods (only kubios/lipponen will populate it)
         diagnostic_bytes = None
 
@@ -708,21 +710,16 @@ def cached_artifact_detection(
                     # Collect artifacts and adjust indices to global position
                     segment_artifact_indices = set()
                     for artifact_type in ["ectopic", "missed", "extra", "longshort"]:
-                        indices = info.get(artifact_type, [])
-                        if isinstance(indices, np.ndarray):
-                            indices = indices.tolist()
-                        elif not isinstance(indices, list):
-                            indices = []
-
                         global_indices = [
                             i + seg.beat_start
-                            for i in indices
-                            if 0 <= i < len(segment_rr)
+                            for i in fixpeaks_to_rr_indices(
+                                info.get(artifact_type), len(segment_rr)
+                            )
                         ]
                         by_type[artifact_type] += len(global_indices)
                         indices_by_type[artifact_type].update(global_indices)
                         artifact_indices_set.update(global_indices)
-                        segment_artifact_indices.update(range(len(indices)))
+                        segment_artifact_indices.update(global_indices)
 
                     segment_artifacts = len(segment_artifact_indices)
 
@@ -863,13 +860,9 @@ def cached_artifact_detection(
             indices_by_type = {}
 
             for artifact_type in ["ectopic", "missed", "extra", "longshort"]:
-                indices = info.get(artifact_type, [])
-                if isinstance(indices, np.ndarray):
-                    indices = indices.tolist()
-                elif not isinstance(indices, list):
-                    indices = []
+                indices = fixpeaks_to_rr_indices(info.get(artifact_type), len(rr_array))
                 by_type[artifact_type] = len(indices)
-                indices_by_type[artifact_type] = sorted(indices)
+                indices_by_type[artifact_type] = indices
                 artifact_indices_set.update(indices)
 
             artifact_indices = sorted(artifact_indices_set)
