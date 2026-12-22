@@ -5890,36 +5890,21 @@ def render_rr_plot_fragment(participant_id: str):
             indices_by_type = artifact_result.get("indices_by_type", {})
 
             if indices_by_type and any(indices_by_type.values()):
-                # Show artifacts by type with different colors (matching NeuroKit2 visualization)
+                # Show artifacts by type. All types use the configured artifact
+                # colour (Settings / ColorScheme, #25); the type is encoded by the
+                # marker symbol, so it is also readable without colour vision.
                 artifact_type_styles = {
-                    "ectopic": {
-                        "color": "#FFD700",
-                        "symbol": "x",
-                        "name": "Ectopic",
-                    },  # Gold
-                    "missed": {
-                        "color": "#FF4444",
-                        "symbol": "x",
-                        "name": "Missed (false neg)",
-                    },  # Red
-                    "extra": {
-                        "color": "#FFEB3B",
-                        "symbol": "x",
-                        "name": "Extra (false pos)",
-                    },  # Light yellow
-                    "longshort": {
-                        "color": "#FF00FF",
-                        "symbol": "x",
-                        "name": "Long/Short",
-                    },  # Magenta
+                    "ectopic": {"symbol": "x", "name": "Ectopic"},
+                    "missed": {"symbol": "triangle-down", "name": "Missed (false neg)"},
+                    "extra": {"symbol": "triangle-up", "name": "Extra (false pos)"},
+                    "longshort": {"symbol": "diamond", "name": "Long/Short"},
                 }
 
                 for artifact_type, indices in indices_by_type.items():
                     if not indices:
                         continue
                     style = artifact_type_styles.get(
-                        artifact_type,
-                        {"color": "orange", "symbol": "x", "name": artifact_type},
+                        artifact_type, {"symbol": "x", "name": artifact_type}
                     )
                     # Get timestamps and RR values for these indices
                     type_ts = [
@@ -5937,7 +5922,7 @@ def render_rr_plot_fragment(participant_id: str):
                                 name=f"{style['name']} ({len(type_ts)})",
                                 marker=dict(
                                     size=10,
-                                    color=style["color"],
+                                    color=artifact_color,
                                     symbol=style["symbol"],
                                     line=dict(width=2),
                                 ),
