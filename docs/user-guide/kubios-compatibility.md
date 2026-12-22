@@ -22,7 +22,7 @@ Kubios offers three beat correction modes:
 
 | Kubios setting | What RRational matches |
 |----------------|------------------------|
-| `none (0.3)` | Leave `nn_correction.method` empty in your .rrational file |
+| `none (0.3)` | No artifact correction; `nn_correction.method` is `none` in your .rrational file |
 | `Automatic correction (0.3)` | Use the Kubios-style correction in RRational (Participants tab → "Apply NN correction") |
 | `Threshold-based` | Not directly supported — use Automatic instead |
 
@@ -34,6 +34,18 @@ nn_correction:
   corrected_at: '2026-01-19T16:24:30.093241'
   intervals_corrected: 2
 ```
+
+`method` names what was actually done:
+
+| Value | Meaning |
+|-------|---------|
+| `kubios` | Detection after Lipponen & Tarvainen (2019), artifacts replaced by linear interpolation |
+| `threshold` | Detection with the Malik ratio threshold (see `artifact_detection.threshold_pct`), same interpolation. Not comparable to Kubios |
+| `none` | No interval was changed |
+| `unknown` | The detection method was not recorded |
+
+Files saved by the Streamlit app up to v0.9.3 say `kubios` for every method. There,
+check `artifact_detection.method` in the same section, or export again.
 
 If `method` is `none`, RRational will compute HRV on raw RR intervals — matching
 the Kubios "none" beat correction mode.

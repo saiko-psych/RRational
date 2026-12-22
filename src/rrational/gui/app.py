@@ -6,6 +6,7 @@ import streamlit as st
 from pathlib import Path
 import time
 
+from rrational import __version__
 from rrational.cleaning.rr import CleaningConfig
 from rrational.io import DEFAULT_ID_PATTERN
 from rrational.gui.persistence import (
@@ -553,6 +554,25 @@ def generate_artifact_diagnostic_plots(rr_values: list[float]) -> bytes | None:
             matplotlib.use(original_backend, force=True)
         except Exception:
             pass
+
+
+def nn_correction_method(detection_method, original_rr, corrected_rr) -> str:
+    """Name of the correction for exports, based on what was really done.
+
+    "none" if no interval was changed, "kubios" for Lipponen & Tarvainen (2019)
+    detection (same name as in the inspector), "threshold" for the Malik ratio
+    check, otherwise "unknown". Pass ``original_rr=None`` if the uncorrected
+    intervals are not available.
+    """
+    if original_rr is not None and all(
+        round(o, 1) == round(c, 1) for o, c in zip(original_rr, corrected_rr)
+    ):
+        return "none"
+    if detection_method == "threshold":
+        return "threshold"
+    if str(detection_method).startswith(("kubios", "lipponen2019")):
+        return "kubios"
+    return "unknown"
 
 
 def slice_nn_to_scope(scope: dict | None, *arrays):
@@ -2645,9 +2665,11 @@ def render_rr_plot_fragment(participant_id: str):
                                     )
 
                             nn_data = {
-                                "correction_method": "kubios"
-                                if artifact_data_save.get("method")
-                                else "manual",
+                                "correction_method": nn_correction_method(
+                                    artifact_data_save.get("method"),
+                                    sec_result.get("original_rr"),
+                                    sec_corrected,
+                                ),
                                 "corrected_at": datetime.now().isoformat(),
                                 "original_beat_count": len(sec_corrected),
                                 "artifacts_removed": len(sec_artifact_set),
@@ -2768,9 +2790,10 @@ def render_rr_plot_fragment(participant_id: str):
                         }
 
                         # Use original RR if available, otherwise use corrected (can't detect changes)
-                        if rr_values_for_nn is None or len(rr_values_for_nn) != len(
-                            corrected_rr
-                        ):
+                        original_known = rr_values_for_nn is not None and len(
+                            rr_values_for_nn
+                        ) == len(corrected_rr)
+                        if not original_known:
                             rr_values_for_nn = corrected_rr  # Fallback
 
                         # Build NN intervals data
@@ -2811,7 +2834,11 @@ def render_rr_plot_fragment(participant_id: str):
                                 )
 
                         nn_data = {
-                            "correction_method": "kubios" if algo_method else "manual",
+                            "correction_method": nn_correction_method(
+                                algo_method,
+                                rr_values_for_nn if original_known else None,
+                                corrected_rr,
+                            ),
                             "corrected_at": datetime.now().isoformat(),
                             "original_beat_count": len(corrected_rr),
                             "scope_offset": scope_offset,
@@ -2911,9 +2938,11 @@ def render_rr_plot_fragment(participant_id: str):
                                             )
 
                                     sec_nn_data = {
-                                        "correction_method": "kubios"
-                                        if algo_method
-                                        else "manual",
+                                        "correction_method": nn_correction_method(
+                                            algo_method,
+                                            sec_original if original_known else None,
+                                            sec_corrected,
+                                        ),
                                         "corrected_at": datetime.now().isoformat(),
                                         "source_scope": "_full (auto-split)",
                                         "original_beat_count": len(sec_corrected),
@@ -3121,9 +3150,11 @@ def render_rr_plot_fragment(participant_id: str):
                                 )
 
                         nn_data = {
-                            "correction_method": "kubios"
-                            if algo_method_apply
-                            else "manual",
+                            "correction_method": nn_correction_method(
+                                algo_method_apply,
+                                sec_original if original_rr_apply else None,
+                                sec_corrected,
+                            ),
                             "corrected_at": datetime.now().isoformat(),
                             "source_scope": scope_name,
                             "original_beat_count": len(sec_corrected),
@@ -3414,9 +3445,11 @@ def render_rr_plot_fragment(participant_id: str):
                                 and idx < scope_offset_export + len(corrected_rr_export)
                             }
 
-                            if original_rr_export is None or len(
-                                original_rr_export
-                            ) != len(corrected_rr_export):
+                            original_known_export = (
+                                original_rr_export is not None
+                                and len(original_rr_export) == len(corrected_rr_export)
+                            )
+                            if not original_known_export:
                                 original_rr_export = corrected_rr_export
 
                             nn_intervals_data_export = []
@@ -3456,9 +3489,13 @@ def render_rr_plot_fragment(participant_id: str):
                                     )
 
                             nn_data_export = {
-                                "correction_method": "kubios"
-                                if artifact_data_export.get("method")
-                                else "manual",
+                                "correction_method": nn_correction_method(
+                                    artifact_data_export.get("method"),
+                                    original_rr_export
+                                    if original_known_export
+                                    else None,
+                                    corrected_rr_export,
+                                ),
                                 "corrected_at": datetime.now().isoformat(),
                                 "original_beat_count": len(corrected_rr_export),
                                 "scope_offset": scope_offset_export,
@@ -5081,7 +5118,9 @@ def render_rr_plot_fragment(participant_id: str):
                         if total_beats_all > 0
                         else 0.0,
                         "method": artifact_method,
-                        "threshold": artifact_threshold,
+                        "threshold": artifact_threshold
+                        if artifact_method == "threshold"
+                        else None,
                         "scope": {
                             "type": "all_validated",
                             "sections": list(all_sections_results.keys()),
@@ -5244,6 +5283,9 @@ def render_rr_plot_fragment(participant_id: str):
 
                 # Store scope info and detection parameters in result
                 artifact_result["scope"] = scope_info
+                artifact_result["threshold"] = (
+                    artifact_threshold if artifact_method == "threshold" else None
+                )
                 artifact_result["segment_beats"] = segment_beats  # legacy
                 artifact_result["window_s"] = window_s
 
@@ -5409,6 +5451,7 @@ def render_rr_plot_fragment(participant_id: str):
                 if rr_list
                 else 0.0,
                 "method": saved_artifact_data.get("method", "loaded"),
+                "threshold": saved_artifact_data.get("threshold"),
                 "by_type": saved_artifact_data.get("by_type", {}),
                 "indices_by_type": saved_artifact_data.get("indices_by_type", {}),
                 "scope": saved_scope,
@@ -11801,6 +11844,11 @@ def main():
                                                 method=artifacts_data.get(
                                                     "method", "threshold"
                                                 ),
+                                                threshold_pct=(
+                                                    artifacts_data["threshold"] * 100
+                                                    if artifacts_data.get("threshold")
+                                                    else None
+                                                ),
                                                 total=artifacts_data.get(
                                                     "total_artifacts", 0
                                                 ),
@@ -11911,7 +11959,7 @@ def main():
 
                                         software_versions = (
                                             {
-                                                "rrational": "0.7.0",
+                                                "rrational": __version__,
                                                 "neurokit2": getattr(
                                                     nk, "__version__", "unknown"
                                                 ),
@@ -11925,7 +11973,7 @@ def main():
                                         export_data = RRationalExport(
                                             participant_id=selected_participant,
                                             export_timestamp=now,
-                                            exported_by="RRational v0.7.0",
+                                            exported_by=f"RRational v{__version__}",
                                             source_app=source_app,
                                             source_file_paths=[
                                                 str(p) for p in source_paths

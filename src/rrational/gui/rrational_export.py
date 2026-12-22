@@ -252,7 +252,7 @@ class QualityV2:
 class NNCorrectionV2:
     """NN correction metadata for a section (v2.0)."""
 
-    method: str = "none"  # "kubios", "none"
+    method: str = "none"  # "kubios", "threshold", "none", "unknown"
     corrected_at: str | None = None  # ISO format
     intervals_corrected: int = 0
 
@@ -1450,9 +1450,11 @@ def build_rrational_v2(
             elif "algorithm_artifact_indices" in section_artifacts:
                 # Flat format from persistence.py
                 algo_indices = section_artifacts.get("algorithm_artifact_indices", [])
+                threshold = section_artifacts.get("algorithm_threshold")
                 artifact_detection = ArtifactDetectionV2(
                     method=section_artifacts.get("algorithm_method", "unknown"),
-                    threshold_pct=section_artifacts.get("algorithm_threshold"),
+                    # Stored as a ratio (0.2), exported in percent (20.0)
+                    threshold_pct=round(threshold * 100, 1) if threshold else None,
                     run_at=section_artifacts.get("saved_at"),
                     detected_count=len(algo_indices),
                     by_type=section_artifacts.get("indices_by_type", {}),

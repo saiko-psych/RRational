@@ -1529,7 +1529,7 @@ def save_nn_intervals(
         section_name: The section name (e.g., "rest_pre", "music_1")
         nn_data: Dict containing the NN interval data for this section:
             {
-                "correction_method": "kubios",  # or "none" if no correction
+                "correction_method": "kubios",  # or "threshold", "none", "unknown"
                 "corrected_at": "2026-01-18T14:55:00",  # ISO timestamp
                 "original_beat_count": 352,
                 "artifacts_removed": 4,
