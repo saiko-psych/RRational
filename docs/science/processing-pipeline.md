@@ -94,8 +94,10 @@ RRational uses **time-based segmentation** (Quigley 2024): the recording is divi
 
 For segments with 2–10% artifacts, RRational replaces detected artifacts with values interpolated from the surrounding beats:
 
-- Short artifacts (ectopic): replaced by mean of neighbors
-- Long artifacts (missed beats): interpolated from surrounding beats
+- Single artifact: replaced by the mean of its two neighbors
+- Adjacent artifacts (e.g. an ectopic beat and its compensatory pause): the whole run is bridged by linear interpolation between the clean beats on either side
+
+The number of beats stays the same: unlike Kubios or NeuroKit2's own correction, no beats are inserted for missed beats or removed for extra ones.
 
 !!! warning
     Segments with > 10% artifacts should be **excluded**, not corrected. Over-correction distorts HRV metrics.

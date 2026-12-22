@@ -104,3 +104,16 @@ def test_segment_artifact_count_matches_flagged_beats(app):
             seg["start_beat"] <= i < seg["end_beat"] for i in result["artifact_indices"]
         )
         assert seg["n_artifacts"] == expected
+
+
+@pytest.mark.parametrize("method", [*LIPPONEN, "threshold"])
+def test_ectopic_pairs_are_bridged(app, method):
+    clean = _clean()
+    rr = list(clean)
+    for i in INJECTED:
+        rr[i] -= 300
+        rr[i + 1] += 300
+    result = app.cached_artifact_detection(
+        tuple(rr), tuple(_timestamps(rr)), method=method
+    )
+    assert _rmssd(result["corrected_rr"]) == pytest.approx(_rmssd(clean), rel=0.05)

@@ -212,6 +212,25 @@ def fixpeaks_to_rr_indices(indices, n_rr: int) -> list[int]:
     return sorted({int(k) - 1 for k in indices if 1 <= int(k) <= n_rr})
 
 
+def interpolate_artifacts(rr_values, artifact_indices) -> list[float]:
+    """Replace artifact beats by linear interpolation between clean beats.
+
+    A run of adjacent artifacts (e.g. an ectopic beat and its compensatory
+    pause) is bridged as a whole, so no artifact value is used to correct its
+    neighbour. A single artifact becomes the mean of its two neighbours, and
+    runs at either end take the nearest clean value. Length is preserved; if no
+    clean beat is left, the values are returned unchanged.
+    """
+    rr = np.array(rr_values, dtype=float)
+    is_artifact = np.zeros(len(rr), dtype=bool)
+    is_artifact[[i for i in artifact_indices if 0 <= i < len(rr)]] = True
+    if is_artifact.any() and not is_artifact.all():
+        rr[is_artifact] = np.interp(
+            np.flatnonzero(is_artifact), np.flatnonzero(~is_artifact), rr[~is_artifact]
+        )
+    return rr.tolist()
+
+
 def detect_artifacts_fixpeaks(rr_values: list[int], sampling_rate: int = 1000) -> dict:
     """Detect and correct artifacts using NeuroKit2's Kubios algorithm.
 
@@ -293,18 +312,7 @@ def detect_artifacts_fixpeaks(rr_values: list[int], sampling_rate: int = 1000) -
         artifact_ratio = total_artifacts / len(rr_values) if rr_values else 0
 
         # In-place interpolation (preserves array length unlike NK2's corrected_peaks)
-        corrected_rr = list(rr_array)
-        for idx in sorted(artifact_indices):
-            if 0 <= idx < len(corrected_rr):
-                if idx == 0:
-                    if len(corrected_rr) > 1:
-                        corrected_rr[idx] = corrected_rr[1]
-                elif idx == len(corrected_rr) - 1:
-                    corrected_rr[idx] = corrected_rr[idx - 1]
-                else:
-                    corrected_rr[idx] = (
-                        corrected_rr[idx - 1] + corrected_rr[idx + 1]
-                    ) / 2
+        corrected_rr = interpolate_artifacts(rr_array, artifact_indices)
 
         return {
             "artifacts": artifacts,

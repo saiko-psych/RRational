@@ -619,7 +619,10 @@ def cached_artifact_detection(
     try:
         import numpy as np
 
-        from rrational.cleaning.quality import fixpeaks_to_rr_indices
+        from rrational.cleaning.quality import (
+            fixpeaks_to_rr_indices,
+            interpolate_artifacts,
+        )
 
         # Initialize diagnostic_bytes for all methods (only kubios/lipponen will populate it)
         diagnostic_bytes = None
@@ -643,18 +646,7 @@ def cached_artifact_detection(
             # Create corrected RR by interpolating at artifact indices
             # NOTE: We do NOT use NeuroKit2's corrected_peaks because it can
             # change array length. Instead, interpolate in-place.
-            corrected_rr = list(rr_array)  # Copy original
-            for idx in artifact_indices:
-                if 0 <= idx < len(corrected_rr):
-                    if idx == 0:
-                        if len(corrected_rr) > 1:
-                            corrected_rr[idx] = corrected_rr[1]
-                    elif idx == len(corrected_rr) - 1:
-                        corrected_rr[idx] = corrected_rr[idx - 1]
-                    else:
-                        corrected_rr[idx] = (
-                            corrected_rr[idx - 1] + corrected_rr[idx + 1]
-                        ) / 2
+            corrected_rr = interpolate_artifacts(rr_array, artifact_indices)
 
         elif method in ("kubios_segmented", "lipponen2019_segmented"):
             # Segmented Lipponen/Kubios - process long recordings in chunks for better sensitivity
@@ -777,18 +769,7 @@ def cached_artifact_detection(
             # Create corrected RR by interpolating at artifact indices
             # NOTE: We do NOT use NeuroKit2's corrected_peaks because it can
             # change array length. Instead, interpolate in-place.
-            corrected_rr = list(rr_array)  # Copy original
-            for idx in artifact_indices:
-                if 0 <= idx < len(corrected_rr):
-                    if idx == 0:
-                        if len(corrected_rr) > 1:
-                            corrected_rr[idx] = corrected_rr[1]
-                    elif idx == len(corrected_rr) - 1:
-                        corrected_rr[idx] = corrected_rr[idx - 1]
-                    else:
-                        corrected_rr[idx] = (
-                            corrected_rr[idx - 1] + corrected_rr[idx + 1]
-                        ) / 2
+            corrected_rr = interpolate_artifacts(rr_array, artifact_indices)
 
         elif method in ("kubios", "lipponen2019"):
             # Single-pass Lipponen/Kubios method (Lipponen & Tarvainen, 2019)
@@ -891,22 +872,7 @@ def cached_artifact_detection(
             # add/remove peaks (for missed/extra artifacts), changing the array
             # length and breaking timestamp alignment.
             # Instead, we interpolate in-place to maintain 1:1 correspondence.
-            corrected_rr = list(rr_array)  # Copy original
-            for idx in artifact_indices:
-                if 0 <= idx < len(corrected_rr):
-                    # Interpolate: use mean of neighbors
-                    if idx == 0:
-                        # First element: use next value
-                        if len(corrected_rr) > 1:
-                            corrected_rr[idx] = corrected_rr[1]
-                    elif idx == len(corrected_rr) - 1:
-                        # Last element: use previous value
-                        corrected_rr[idx] = corrected_rr[idx - 1]
-                    else:
-                        # Middle: use mean of neighbors
-                        corrected_rr[idx] = (
-                            corrected_rr[idx - 1] + corrected_rr[idx + 1]
-                        ) / 2
+            corrected_rr = interpolate_artifacts(rr_array, artifact_indices)
 
         else:
             # Unknown method, fall back to threshold
