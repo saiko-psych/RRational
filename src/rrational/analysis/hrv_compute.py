@@ -88,6 +88,30 @@ def _hrv_frequency_kwargs(freq_method: str) -> dict:
     return {"normalize": False}
 
 
+def _smoothness_priors_detrend(signal: np.ndarray, lam: float) -> np.ndarray:
+    """Smoothness Priors detrending (Tarvainen et al. 2002).
+
+    Solves ``(I + lam² D2'D2) trend = signal`` with a banded solver.
+    ``nk.signal_detrend(method="tarvainen2002")`` (0.2.12) is not used because it
+    truncates the last rows of D2, which leaves the raw RR level at the end of
+    the signal, and inverts the full N x N matrix (over 8 GB for one hour at 4 Hz).
+    """
+    from scipy.linalg import solveh_banded
+
+    n = len(signal)
+    if n < 3:
+        return signal - signal
+    # Upper bands of the symmetric matrix D2'D2 (D2 = second differences)
+    second_diff = np.array([1.0, -2.0, 1.0])
+    bands = np.zeros((3, n))
+    for i in range(3):
+        for j in range(i, 3):
+            bands[2 - (j - i), j : n - 2 + j] += second_diff[i] * second_diff[j]
+    bands *= lam**2
+    bands[2] += 1.0
+    return signal - solveh_banded(bands, signal)
+
+
 def _compute_kubios_frequency_powers(
     rr_ms: list[float],
     fs: float = KUBIOS_INTERP_FS,
@@ -106,7 +130,6 @@ def _compute_kubios_frequency_powers(
     Returns dict with VLF, LF, HF, TP (ms^2) and LF_HF ratio. Raises ValueError
     when input is too short to interpolate.
     """
-    nk = _get_neurokit()
     from scipy.interpolate import CubicSpline
     from scipy import signal as sig
 
@@ -120,9 +143,7 @@ def _compute_kubios_frequency_powers(
     cs = CubicSpline(t_rr, rr)
     rr_uniform = cs(t_uniform)
 
-    rr_detrended = nk.signal_detrend(
-        rr_uniform, method="tarvainen2002", regularization=lam
-    )
+    rr_detrended = _smoothness_priors_detrend(rr_uniform, lam)
 
     nperseg = min(int(welch_window_s * fs), len(rr_detrended))
     noverlap = int(nperseg * overlap_frac)

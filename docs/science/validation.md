@@ -166,7 +166,7 @@ Implemented: NeuroKit2's `intervals_process(method="kubios")` uses this algorith
 > *IEEE Transactions on Biomedical Engineering, 49*(2), 172–175.
 > DOI: [10.1109/10.979357](https://doi.org/10.1109/10.979357)
 
-Implemented in Kubios-compatible mode (`freq_method="kubios"`): `nk.signal_detrend(method="tarvainen2002", regularization=500)`.
+Implemented in Kubios-compatible mode (`freq_method="kubios"`): an exact banded solver for the smoothness-priors equation, λ = 500 (NeuroKit2's own version leaves the last samples undetrended and runs out of memory on long sections).
 
 ### Berntson et al. 1997 (HRV committee consensus)
 > **Berntson, G. G., Bigger, J. T., Eckberg, D. L., Grossman, P., Kaufmann, P. G., Malik, M., Nagaraja, H. N., Porges, S. W., Saul, J. P., Stone, P. H., & van der Molen, M. W. (1997).**
