@@ -101,12 +101,27 @@ Detected artifacts are corrected with the algorithm of **Lipponen & Tarvainen (2
 |---|---|---|
 | Missed beat (one RR ≈ two beats) | A peak is inserted at the midpoint | The long interval is **split** into two (+1 beat) |
 | Extra beat (spurious peak) | The peak is removed | Two short intervals are **merged** (−1 beat) |
-| Ectopic / long-short beat | The peak is moved to the midpoint of its neighbours | Two adjacent intervals become equal; beat count unchanged |
+| Ectopic / long-short beat | Within each run of affected beats, the intervals are replaced by a **cubic spline through the neighbouring clean intervals**, scaled so the run keeps its exact duration (the bounding R-peaks stay fixed) | Beat count unchanged |
 
 Total recording time is preserved in every case. Because the number of NN intervals can differ from the number of raw RR intervals, the corrected series carries its own timestamps, and sections, segments and exports are mapped onto it (RRational keeps a raw → corrected beat map).
 
+!!! note "Ectopic correction: cubic spline instead of NeuroKit2's midpoint"
+    Kubios HRV (User's Guide §3.3, the implementation of Lipponen & Tarvainen) corrects ectopic and too long/short beats by *"replacing corrupted RR times by interpolated RR values"* with *"a piecewise cubic spline"*. NeuroKit2 instead moves each misaligned peak to the midpoint of its neighbours' **uncorrected** positions, which only partly repairs an ectopic pair (550 / 1050 / 785 ms → 733 / 734 / 918 ms) and lets the error spill into the next beat. RRational therefore re-places the peaks inside each run of merely *moved* beats with the shape of a natural cubic spline through up to 4 clean intervals on each side, scaled to the run's duration — the Kubios interpolation shape while keeping the time axis exact (missed/extra beats keep the insert/remove step).
+
+    Example (true intervals 797 / 790 / 785 ms, recorded as 550 / 1050 / 785 ms): NeuroKit2's midpoint correction gives 733 / 734 / 918 ms, the spline correction 803 / 794 / 788 ms.
+
+    On synthetic recordings with known ground truth (ectopic pairs with full compensatory pause), compared with NeuroKit2's midpoint correction:
+
+    | Signal | Mean / 95th-percentile beat error | RMSSD error |
+    |---|---|---|
+    | AR(1) noise, respiratory + Mayer waves (240 pairs) | 53 / 108 ms → **18 / 44 ms** | +14.8 % → **−1.3 %** |
+    | Fast HR, white noise | 37 / 84 ms → **9 / 28 ms** | +13.0 % → **−2.3 %** |
+    | Low variability with drift | 54 / 152 ms → **4.5 / 14 ms** | +143 % → **−2.1 %** |
+    | Strong respiratory sinus arrhythmia | 62 / 179 ms → **53 / 133 ms** | +3.0 % → **−0.8 %** |
+
+    Like any interpolation, the spline slightly smooths beat-to-beat variability (RMSSD about 1–2 % low), and fast respiratory oscillations inside a run cannot be fully recovered. The NeuroKit2 behaviour remains available (`correct_artifacts_lipponen(..., ectopic_correction="nk2")`).
+
 !!! note "Known limitations"
-    - **Ectopic pairs**: NeuroKit2 moves two adjacent misaligned peaks using each other's *uncorrected* positions, so a premature/compensatory pair is improved but not fully equalised (example: 550 / 1050 / 785 ms → 733 / 734 / 918 ms; total time unchanged).
     - **Very low variability**: the missed/extra criteria use thresholds adapted to the local spread of RR differences. In recordings with very little beat-to-beat variability these thresholds become strict, and a true missed beat may be classified as long/short and have a peak moved instead of being split.
 
 Earlier versions replaced each flagged RR value with the mean of its neighbours. That changed the recording duration (a missed 1600 ms beat became ~800 ms, losing 0.8 s) and kept phantom beats for extra detections.
