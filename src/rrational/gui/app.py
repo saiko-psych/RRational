@@ -555,6 +555,24 @@ def generate_artifact_diagnostic_plots(rr_values: list[float]) -> bytes | None:
             pass
 
 
+def slice_nn_to_scope(scope: dict | None, *arrays):
+    """Cut full-recording arrays down to the detection scope.
+
+    Scoped detection expands ``corrected_rr`` to the whole recording for the
+    plot, while NN files hold only the scope (their beat 0 is the scope's
+    ``offset``). Arrays that already have scope length, and ``None``, are
+    returned unchanged.
+    """
+    length = (scope or {}).get("length")
+    if length is None:
+        return arrays
+    start = scope.get("offset", 0)
+    return tuple(
+        a[start : start + length] if a is not None and len(a) > length else a
+        for a in arrays
+    )
+
+
 @st.cache_data(show_spinner=False, ttl=300)
 def cached_artifact_detection(
     rr_values_tuple,
@@ -2729,6 +2747,14 @@ def render_rr_plot_fragment(participant_id: str):
                     )
                     # Get original RR values from artifact data if available
                     rr_values_for_nn = artifact_data_save.get("original_rr")
+                    corrected_rr, timestamps_for_nn, rr_values_for_nn = (
+                        slice_nn_to_scope(
+                            scope_save,
+                            corrected_rr,
+                            timestamps_for_nn,
+                            rr_values_for_nn,
+                        )
+                    )
 
                     nn_saved = False
                     nn_save_reason = ""
@@ -3026,7 +3052,6 @@ def render_rr_plot_fragment(participant_id: str):
 
                     scope_offset_apply = scope_apply.get("offset", 0)
                     scope_start_beat = scope_offset_apply
-                    scope_end_beat = scope_offset_apply + len(corrected_rr_apply)
 
                     # Get artifact indices (local to scope)
                     algo_idx_apply = artifact_data_apply.get("artifact_indices", [])
@@ -3045,6 +3070,15 @@ def render_rr_plot_fragment(participant_id: str):
                     original_rr_apply = artifact_data_apply.get(
                         "original_rr", corrected_rr_apply
                     )
+                    corrected_rr_apply, timestamps_apply, original_rr_apply = (
+                        slice_nn_to_scope(
+                            scope_apply,
+                            corrected_rr_apply,
+                            timestamps_apply,
+                            original_rr_apply,
+                        )
+                    )
+                    scope_end_beat = scope_offset_apply + len(corrected_rr_apply)
                     algo_method_apply = artifact_data_apply.get("method", "unknown")
 
                     sections_saved = 0
@@ -3370,6 +3404,14 @@ def render_rr_plot_fragment(participant_id: str):
                         )
                         original_rr_export = artifact_data_export.get(
                             "original_rr", corrected_rr_export
+                        )
+                        corrected_rr_export, timestamps_export, original_rr_export = (
+                            slice_nn_to_scope(
+                                artifact_data_export.get("scope"),
+                                corrected_rr_export,
+                                timestamps_export,
+                                original_rr_export,
+                            )
                         )
 
                         if corrected_rr_export and len(corrected_rr_export) == len(
