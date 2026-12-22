@@ -69,7 +69,10 @@ def test_browse_tab_has_dock_widgets(main_window):
 
 def test_datasets_dock_hosts_the_sidebar_tree(main_window):
     bt = main_window._browse_tab
-    assert bt._datasets_dock.widget() is bt._dataset_tree
+    # The dock holds a container: Prev/Next navigation above the tree
+    container = bt._datasets_dock.widget()
+    assert container.isAncestorOf(bt._dataset_tree)
+    assert container.isAncestorOf(bt._next_ds_btn)
 
 
 def test_preprocessing_dock_hosts_the_panel(main_window):

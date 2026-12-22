@@ -108,15 +108,16 @@ def test_reset_returns_to_baseline(mw):
 def test_zoom_clamps_and_toggles_action_enabled(mw):
     from rrational.inspector.app import FONT_SCALE_MAX, FONT_SCALE_MIN
 
-    # Drive all the way up: clamps at MAX and disables further increase.
-    for _ in range(20):
+    # Drive past the top: clamps at MAX and disables further increase.
+    # (0.8 to 1.8 is ten steps; each one restyles the whole window.)
+    for _ in range(10):
         mw._adjust_font_scale(+1)
     assert mw._font_scale == pytest.approx(FONT_SCALE_MAX)
     assert not mw._zoom_in_act.isEnabled()
     assert mw._zoom_out_act.isEnabled()
 
-    # Drive all the way down: clamps at MIN and disables further decrease.
-    for _ in range(20):
+    # Drive past the bottom: clamps at MIN and disables further decrease.
+    for _ in range(12):
         mw._adjust_font_scale(-1)
     assert mw._font_scale == pytest.approx(FONT_SCALE_MIN)
     assert not mw._zoom_out_act.isEnabled()
