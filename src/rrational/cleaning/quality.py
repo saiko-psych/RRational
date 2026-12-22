@@ -575,8 +575,75 @@ def _beat_correspondence(raw_peaks: np.ndarray, corrected_peaks: np.ndarray):
     return peak_map.tolist(), flags, inserted, removed
 
 
+ECTOPIC_CORRECTIONS = ("spline", "nk2")
+_SPLINE_NEIGHBOURS = 4  # clean RR intervals used on each side of a run
+
+
+def _respline_moved_runs(raw_peaks: np.ndarray, corrected_peaks: np.ndarray, flags) -> np.ndarray:
+    """Re-place moved peaks inside each artifact run with a cubic-spline shape.
+
+    Kubios HRV (User's Guide 3.3, the implementation of Lipponen & Tarvainen
+    2019) corrects ectopic and too long/short beats by "replacing corrupted
+    RR times by interpolated RR values" using "a piecewise cubic spline".
+    NeuroKit2 instead moves each misaligned peak to the midpoint of its
+    neighbours' UNCORRECTED positions, so an ectopic pair is only partly
+    repaired and the error spills into the following beat.
+
+    For every maximal run of changed intervals whose bounding peaks are
+    original R-peaks and whose raw span has the SAME number of beats (i.e.
+    peaks were only moved - ectopic / long-short; missed and extra beats
+    keep NK2's insert/remove), the intervals are set to the values of a
+    natural cubic spline through up to ``_SPLINE_NEIGHBOURS`` clean RR
+    intervals on each side, scaled so the run keeps its exact duration. The
+    bounding peaks stay fixed, so recording time and every peak outside the
+    run are unchanged (time axis and raw->corrected map stay valid).
+    """
+    from scipy.interpolate import CubicSpline
+
+    peaks = np.asarray(corrected_peaks, dtype=np.float64).copy()
+    raw = np.asarray(raw_peaks, dtype=np.int64)
+    rr = np.diff(peaks)
+    n = len(rr)
+    flags = np.asarray(flags, dtype=bool)
+    if len(flags) != n:
+        return np.asarray(corrected_peaks, dtype=np.int64)
+    j = 0
+    while j < n:
+        if not flags[j]:
+            j += 1
+            continue
+        s = j
+        while j < n and flags[j]:
+            j += 1
+        e = j  # run of corrected intervals [s, e)
+        a, b = int(round(peaks[s])), int(round(peaks[e]))
+        ia, ib = np.searchsorted(raw, [a, b])
+        pure_move = (
+            ib < len(raw) and raw[ia] == a and raw[ib] == b and (ib - ia) == (e - s)
+        )
+        if not pure_move or e - s < 1:
+            continue
+        good_l = [i for i in range(s - 1, -1, -1) if not flags[i]][:_SPLINE_NEIGHBOURS][::-1]
+        good_r = [i for i in range(e, n) if not flags[i]][:_SPLINE_NEIGHBOURS]
+        xs = good_l + good_r
+        if len(xs) >= 3:
+            values = CubicSpline(xs, rr[xs], bc_type="natural")(np.arange(s, e))
+        elif len(xs) == 2:
+            values = np.interp(np.arange(s, e), xs, rr[xs])
+        else:
+            values = np.ones(e - s)
+        values = np.clip(values, 1e-6, None)
+        duration = peaks[e] - peaks[s]
+        new_rr = duration * values / values.sum()
+        peaks[s + 1 : e] = peaks[s] + np.cumsum(new_rr)[:-1]
+    out = np.round(peaks).astype(np.int64)
+    # Rounding must not reorder peaks.
+    return np.maximum.accumulate(out)
+
+
 def correct_artifacts_lipponen(
-    rr_values, timestamps=None, sampling_rate: int = 1000
+    rr_values, timestamps=None, sampling_rate: int = 1000,
+    ectopic_correction: str = "spline",
 ) -> dict:
     """Detect and correct artifacts per Lipponen & Tarvainen (2019).
 
@@ -590,9 +657,14 @@ def correct_artifacts_lipponen(
     change, so the corrected series comes with its own timestamps and a map
     back to raw beat positions.
 
-    Known limitation (NK2 0.2.x): adjacent misaligned peaks are each moved
-    using the other's uncorrected position, so an ectopic pair is improved
-    but not fully equalised.
+    Ectopic / long-short refinement (``ectopic_correction="spline"``, the
+    default): NK2 moves adjacent misaligned peaks using each other's
+    uncorrected positions, so an ectopic pair was only partly repaired
+    (550/1050/785 -> 733/734/918 ms). Runs of beats whose peaks were only
+    moved are re-placed with a time-preserving cubic-spline shape, as Kubios
+    interpolates RR values with a piecewise cubic spline; see
+    :func:`_respline_moved_runs`. ``"nk2"`` keeps NK2's midpoint result.
+    Missed/extra beats are always NK2's insert/remove.
 
     Returns dict:
         artifact_indices / indices_by_type: RR indices in RAW space
@@ -607,6 +679,11 @@ def correct_artifacts_lipponen(
         n_inserted / n_removed: beats added (missed) / removed (extra).
         correction_applied: bool.
     """
+    if ectopic_correction not in ECTOPIC_CORRECTIONS:
+        raise ValueError(
+            f"ectopic_correction must be one of {ECTOPIC_CORRECTIONS}, "
+            f"got {ectopic_correction!r}"
+        )
     rr_list = list(rr_values)
     n = len(rr_list)
     passthrough = {
@@ -651,8 +728,13 @@ def correct_artifacts_lipponen(
         method="Kubios", show=False,
     )
     corrected_peaks = np.asarray(corrected_peaks, dtype=np.int64)
-    corrected_rr = np.diff(corrected_peaks).astype(float).tolist()
     bmap, flags, inserted, removed = _beat_correspondence(raw_peaks, corrected_peaks)
+    if ectopic_correction == "spline":
+        corrected_peaks = _respline_moved_runs(raw_peaks, corrected_peaks, flags)
+        bmap, flags, inserted, removed = _beat_correspondence(
+            raw_peaks, corrected_peaks
+        )
+    corrected_rr = np.diff(corrected_peaks).astype(float).tolist()
 
     return {
         "artifact_indices": artifact_indices,

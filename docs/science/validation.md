@@ -50,7 +50,7 @@ To make the two tools comparable, RRational's Kubios-aligned mode mirrors the Ku
 
 | Processing step | Kubios HRV Scientific v4.3.0 | RRational (`freq_method="kubios"`) |
 |---|---|---|
-| Beat correction | Automatic threshold (0.3) or none, per export | NeuroKit2 Kubios algorithm (Lipponen & Tarvainen 2019) |
+| Beat correction | Automatic threshold (0.3) or none, per export | NeuroKit2 Kubios detection (Lipponen & Tarvainen 2019); missed/extra beats inserted/removed, ectopic/long-short runs replaced by a time-preserving cubic spline (as Kubios) |
 | Detrending | Smoothness Priors, λ = 500 | Smoothness Priors (Tarvainen et al. 2002), λ = 500 |
 | Interpolation | Cubic spline, 4 Hz | Cubic spline, 4 Hz |
 | PSD estimator | Welch FFT, 180 s window, 50% overlap | Welch FFT, 180 s window, 50% overlap |

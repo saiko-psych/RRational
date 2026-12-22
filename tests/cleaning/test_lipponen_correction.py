@@ -107,10 +107,9 @@ class TestCorrectionSemantics:
         c = res["corrected_rr"]
         assert len(c) == len(rr)
         assert sum(c) == pytest.approx(sum(rr), abs=1)
-        # Deviation from the clean signal over the affected beats shrinks.
-        # NK2 moves adjacent misaligned peaks using each other's
-        # uncorrected positions, so the pair is improved, not equalised
-        # (e.g. 550/1050/785 -> 733/734/918; documented limitation).
+        # Deviation from the clean signal over the affected beats shrinks
+        # (spline re-placement; NK2's midpoint gave 550/1050/785 ->
+        # 733/734/918, see tests/cleaning/test_ectopic_spline.py).
         clean = _base()
         raw_dev = sum(abs(rr[i] - clean[i]) for i in (300, 301, 302))
         cor_dev = sum(abs(c[i] - clean[i]) for i in (300, 301, 302))
