@@ -240,10 +240,10 @@ Different frequency bands reflect different physiological mechanisms.
   - Primarily parasympathetic (vagal) activity
   - Respiratory sinus arrhythmia
 
-**LF/HF Ratio interpretation:**
-- <1.0: Parasympathetic dominant
-- 1.0-2.0: Balanced autonomic activity
-- >2.0: Sympathetic dominant
+**LF/HF Ratio:**
+- Included for comparison with older studies
+- Not a measure of sympathovagal balance: LF reflects sympathetic and
+  parasympathetic activity as well as the baroreflex (Billman 2013, Quigley et al. 2024)
         """,
         "references": [
             (
@@ -499,31 +499,15 @@ def display_hrv_metrics_professional(
         )
 
     with col3:
-        lf_hf_ref = HRV_REFERENCE_VALUES["LF_HF"]
-        if lf_hf < lf_hf_ref["low"]:
-            lfhf_delta = "PNS dominant"
-        elif lf_hf < lf_hf_ref["high"]:
-            lfhf_delta = "Balanced"
-        else:
-            lfhf_delta = "SNS dominant"
         st.metric(
             "LF/HF Ratio",
             f"{lf_hf:.2f}",
-            delta=lfhf_delta,
-            delta_color="off",
-            help="Sympathovagal balance. <0.5: PNS dominant, 0.5–3.0: Balanced, >3.0: SNS dominant",
+            help=(
+                "LF power divided by HF power. Not a measure of sympathovagal "
+                "balance (Billman 2013, Quigley et al. 2024). For parasympathetic "
+                "activity use RMSSD or HF."
+            ),
         )
-
-    # Autonomic balance indicator using progress bar
-    st.caption("Autonomic Balance")
-    balance_col1, balance_col2, balance_col3 = st.columns([1, 3, 1])
-    with balance_col1:
-        st.caption("PNS")
-    with balance_col2:
-        # Use HF percentage as indicator (higher = more parasympathetic)
-        st.progress(min(1.0, hf_pct / 100))
-    with balance_col3:
-        st.caption("SNS")
 
 
 def create_hrv_metrics_card(

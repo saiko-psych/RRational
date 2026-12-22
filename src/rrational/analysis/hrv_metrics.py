@@ -237,7 +237,8 @@ HRV_REFERENCE_VALUES = {
         },
     },
     "pNN50": {"low": 3, "normal": 20, "high": 40, "unit": "%"},
-    "LF_HF": {"low": 0.5, "normal": 1.5, "high": 3.0, "unit": ""},
+    # No LF_HF entry: bands would read the ratio as sympathovagal balance, which
+    # is not supported (Billman 2013, Quigley et al. 2024).
 }
 
 # Minimum data requirements (Quigley et al. 2024)
