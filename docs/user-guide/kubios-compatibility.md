@@ -44,8 +44,8 @@ In the Analysis tab, the new **"Frequency-domain pipeline"** dropdown appears
 under each analysis mode (Group Analysis, Sequence Comparison).
 
 Choose:
-- **"NeuroKit2 default"** for new projects (normalized PSD, NK2 reference)
-- **"Kubios-compatible"** when you want absolute ms² and Kubios cross-comparison
+- **"NeuroKit2"** for new projects (absolute ms², NK2 spectral settings)
+- **"Kubios-compatible"** when you want to compare with Kubios (absolute ms², Kubios spectral settings)
 
 The setting persists in your session and applies to all subsequent analyses
 until you change it.
@@ -170,6 +170,8 @@ Common causes of remaining discrepancies (in order of likelihood):
 - Existing cached `group_analysis_results.yml` files were computed with whichever
   `freq_method` was active at the time. Re-run the analysis after switching
   modes to refresh cached values.
+- LF, HF, VLF and TP computed with the `neurokit` pipeline up to v0.9.3 were
+  normalized although labelled ms². Do not mix them with newer values.
 - The Participants tab's PSD plot uses a separate computation
   (see `analysis_plots.py`). It does not yet honor the `freq_method` setting —
   this affects only the displayed graph, not the metrics in the tables.

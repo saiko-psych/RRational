@@ -60,9 +60,8 @@ class TestFrequencyMethod:
         assert FREQ_METHOD_NEUROKIT in VALID_FREQ_METHODS
         assert FREQ_METHOD_KUBIOS in VALID_FREQ_METHODS
 
-    def test_neurokit_kwargs_empty(self):
-        # Default NK2 path passes no extra kwargs
-        assert _hrv_frequency_kwargs(FREQ_METHOD_NEUROKIT) == {}
+    def test_neurokit_kwargs_request_absolute_power(self):
+        assert _hrv_frequency_kwargs(FREQ_METHOD_NEUROKIT) == {"normalize": False}
 
     def test_kubios_kwargs_contain_kubios_params(self):
         kw = _hrv_frequency_kwargs(FREQ_METHOD_KUBIOS)
@@ -90,30 +89,32 @@ class TestFrequencyMethod:
         )
         assert KUBIOS_BAND_VLF == (0.0033, 0.04)
 
-    def test_kubios_mode_produces_absolute_ms2(self):
-        """Kubios mode returns LF/HF as absolute ms² (typically > 1, often 100s)
-        while NK2 default normalize=True returns small normalized values."""
-        rr = _make_realistic_rr(400, mean_ms=800.0, sd_ms=50.0)
-        freq_metrics = ["LF", "HF", "LF_HF"]
-        m_nk, _, _ = calculate_hrv_metrics(
+    @pytest.mark.parametrize("freq_method", VALID_FREQ_METHODS)
+    @pytest.mark.parametrize("duration_s", [300, 900])
+    @pytest.mark.parametrize(("lf_amp", "hf_amp"), [(30, 20), (60, 40)])
+    def test_band_powers_are_absolute_ms2(
+        self, freq_method, duration_s, lf_amp, hf_amp
+    ):
+        """A sine of amplitude A has power A²/2, whatever the recording length."""
+        t, rr = 0.0, []
+        while t < duration_s:
+            rr.append(
+                850
+                + lf_amp * np.sin(2 * np.pi * 0.10 * t)
+                + hf_amp * np.sin(2 * np.pi * 0.25 * t)
+            )
+            t += rr[-1] / 1000
+        metrics, _, _ = calculate_hrv_metrics(
             rr,
             use_windows=False,
-            selected_metrics=freq_metrics,
-            freq_method=FREQ_METHOD_NEUROKIT,
+            selected_metrics=["LF", "HF", "TP", "LF_HF"],
+            freq_method=freq_method,
         )
-        m_k, _, _ = calculate_hrv_metrics(
-            rr,
-            use_windows=False,
-            selected_metrics=freq_metrics,
-            freq_method=FREQ_METHOD_KUBIOS,
-        )
-        # Both should produce non-None values
-        assert m_nk["LF"] is not None and m_k["LF"] is not None
-        # Kubios absolute ms² should be substantially larger than normalized NK2
-        assert m_k["LF"] > m_nk["LF"], (
-            f"Kubios LF={m_k['LF']} should exceed normalized NK2 LF={m_nk['LF']}"
-        )
-        assert m_k["HF"] > m_nk["HF"]
+        lf, hf = lf_amp**2 / 2, hf_amp**2 / 2
+        assert metrics["LF"] == pytest.approx(lf, rel=0.05)
+        assert metrics["HF"] == pytest.approx(hf, rel=0.05)
+        assert metrics["TP"] == pytest.approx(lf + hf, rel=0.05)
+        assert metrics["LF_HF"] == pytest.approx(lf / hf, rel=0.05)
 
     def test_freq_method_does_not_affect_time_domain(self):
         rr = _make_realistic_rr(400)

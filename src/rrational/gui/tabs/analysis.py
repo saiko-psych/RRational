@@ -76,7 +76,7 @@ def _hrv_freq(peaks):
 
 
 _FREQ_METHOD_LABELS = {
-    "neurokit": "NeuroKit2 default (normalized PSD, 100 Hz interpolation)",
+    "neurokit": "NeuroKit2 (absolute ms², 100 Hz interpolation)",
     "kubios": "Kubios-compatible (absolute ms², 4 Hz interpolation, 180 s Welch)",
 }
 
@@ -95,8 +95,8 @@ def _render_freq_method_selector(key_suffix: str = ""):
         format_func=lambda x: _FREQ_METHOD_LABELS[x],
         key=key,
         help=(
-            "Choose how LF, HF, VLF, LF/HF and TP are computed. NeuroKit2 default uses "
-            "normalized PSD (relative scale). Kubios mode returns absolute ms² values, "
+            "Choose how LF, HF, VLF, LF/HF and TP are computed. Both return "
+            "absolute power in ms². Kubios mode adds Kubios' detrending and window and "
             "matches Kubios HRV Scientific within ±5–9% on validated data."
         ),
     )
@@ -107,15 +107,14 @@ def _render_freq_method_selector(key_suffix: str = ""):
     with st.expander("ℹ️ When should I use Kubios-compatible mode?", expanded=False):
         st.markdown(
             """
-**Use NeuroKit2 default (recommended for new projects)** when you:
+**Use NeuroKit2 (recommended for new projects)** when you:
 
-- Start a new study and want NeuroKit2's standard normalized PSD output
+- Start a new study and want NeuroKit2's standard spectral settings
 - Compare results across other NK2-based tools (BioSPPy, pyHRV)
 - Don't need direct cross-comparison with Kubios
 
 **Use Kubios-compatible mode** when you:
 
-- Want LF / HF / VLF in absolute **ms²** units (international standard for publication)
 - Need to cross-validate or replicate Kubios HRV Scientific output
 - Are writing a paper that references Kubios values from prior studies
 - Want Tarvainen et al. 2002 Smoothness Priors detrending (λ=500) applied before PSD

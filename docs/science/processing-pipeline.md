@@ -137,13 +137,20 @@ the Analysis tab under "Frequency-domain pipeline":
 
 | Pipeline | Detrending | Interpolation | Welch window | PSD output | Bands |
 |----------|-----------|---------------|--------------|------------|-------|
-| **`neurokit`** (default) | Mean subtraction | NeuroKit2 default | NeuroKit2 default | Normalized | NK2 default (incl. ULF/VHF) |
+| **`neurokit`** (default) | Mean subtraction | NeuroKit2 default | NeuroKit2 default | Absolute ms² | NK2 default (incl. ULF/VHF) |
 | **`kubios`** | Smoothness Priors λ=500 | 4 Hz (Cubic Spline) | 180 s Hann, 50% overlap | Absolute ms² | VLF 0–0.04 / LF 0.04–0.15 / HF 0.15–0.40 Hz |
 
 **When to use Kubios mode**: Direct cross-validation against Kubios HRV Scientific,
-publishing in journals that reference Kubios values, or when reviewers request
-absolute ms² units. See [Validation](validation.md) for the cross-validation report
+or publishing in journals that reference Kubios values. See [Validation](validation.md) for the cross-validation report
 (<10% agreement on frequency-domain metrics — RMSSD and HF within ±5%, LF within ±9% — with proper segment matching).
+
+!!! warning "LF, HF, VLF and TP from earlier versions"
+    Up to v0.9.3 the `neurokit` pipeline used NeuroKit2's `normalize=True`: the
+    spectrum was divided by its own maximum, although the values were labelled ms².
+    Such values cannot be compared between recordings or studies, not even between
+    recordings of different length. Re-run the analysis, including results saved in
+    `group_analysis_results.yml` or `inspector_results.yml`. LF/HF, LFn and HFn
+    were not affected.
 
 **Time-domain metrics are identical** in both modes — they always follow Task Force
 1996 on raw NN intervals after artifact correction. Only the frequency-domain pipeline

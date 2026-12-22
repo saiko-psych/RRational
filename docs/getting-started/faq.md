@@ -81,11 +81,11 @@ No. Current consensus (Quigley et al., 2024; Laborde et al., 2017) rejects the L
 
 ### Why are my LF/HF values different from Kubios HRV?
 
-By default RRational uses the NeuroKit2 pipeline (normalized PSD, 100 Hz
-interpolation). This gives different absolute values than Kubios — but the
-*relative pattern* across conditions is preserved.
+By default RRational uses the NeuroKit2 pipeline (100 Hz
+interpolation, no Smoothness Priors detrending). Both report absolute power in
+ms², but the different spectral settings lead to different values.
 
-To get Kubios-comparable absolute ms² values, switch the
+To get Kubios-comparable values, switch the
 **Frequency-domain pipeline** dropdown in the Analysis tab to
 **"Kubios-compatible"**. Our cross-validation shows ±5% agreement on LF, HF
 and RMSSD on properly matched segments. See [Kubios Compatibility Guide](../user-guide/kubios-compatibility.md).

@@ -71,6 +71,10 @@ def _hrv_frequency_kwargs(freq_method: str) -> dict:
     extraction) but ALSO call _compute_kubios_frequency_powers as a more
     accurate replacement when freq_method == KUBIOS. The kwargs returned here
     align NK2's defaults as close as possible to Kubios.
+
+    NK2's own default (``normalize=True``) divides the PSD by its maximum, so
+    the band powers are neither ms² nor comparable between recordings. Both
+    methods therefore ask for absolute power.
     """
     if freq_method == FREQ_METHOD_KUBIOS:
         return {
@@ -81,7 +85,7 @@ def _hrv_frequency_kwargs(freq_method: str) -> dict:
             "lf": KUBIOS_BAND_LF,
             "hf": KUBIOS_BAND_HF,
         }
-    return {}
+    return {"normalize": False}
 
 
 def _compute_kubios_frequency_powers(
@@ -204,7 +208,7 @@ def calculate_hrv_metrics(
         window_s: Window duration in seconds (time-based).
         segments: Pre-computed Segment objects from artifact detection.
         freq_method: Frequency-domain pipeline. "neurokit" uses NK2 defaults
-            (normalized PSD, 100 Hz interpolation). "kubios" matches Kubios
+            with absolute power (ms², 100 Hz interpolation). "kubios" matches Kubios
             HRV Scientific (absolute ms², 4 Hz interpolation, bands
             VLF 0.0033-0.04, LF 0.04-0.15, HF 0.15-0.40 Hz). The VLF
             lower bound deliberately excludes the ULF band per Task Force
