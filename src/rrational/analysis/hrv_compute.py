@@ -64,30 +64,6 @@ def _warn_time_domain_underpowered(
     )
 
 
-def _hrv_frequency_kwargs(freq_method: str) -> dict:
-    """Kwargs forwarded to NK2 nk.hrv_frequency for the requested method.
-
-    For FREQ_METHOD_KUBIOS we still use NK2 for the high-level interface (band
-    extraction) but ALSO call _compute_kubios_frequency_powers as a more
-    accurate replacement when freq_method == KUBIOS. The kwargs returned here
-    align NK2's defaults as close as possible to Kubios.
-
-    NK2's own default (``normalize=True``) divides the PSD by its maximum, so
-    the band powers are neither ms² nor comparable between recordings. Both
-    methods therefore ask for absolute power.
-    """
-    if freq_method == FREQ_METHOD_KUBIOS:
-        return {
-            "normalize": False,
-            "interpolation_rate": int(KUBIOS_INTERP_FS),
-            "psd_method": "welch",
-            "vlf": KUBIOS_BAND_VLF,
-            "lf": KUBIOS_BAND_LF,
-            "hf": KUBIOS_BAND_HF,
-        }
-    return {"normalize": False}
-
-
 def _smoothness_priors_detrend(signal: np.ndarray, lam: float) -> np.ndarray:
     """Smoothness Priors detrending (Tarvainen et al. 2002).
 
@@ -208,6 +184,39 @@ def _compute_kubios_frequency_powers(
     }
 
 
+def hrv_frequency_frame(peaks, freq_method: str) -> pd.DataFrame:
+    """Frequency-domain HRV as a one-row frame with NeuroKit2 column names.
+
+    ``peaks`` are peak positions in ms (``intervals_to_peaks`` at 1000 Hz).
+    ``HRV_LFn``/``HRV_HFn`` follow NeuroKit2 (fraction of total power) for both
+    methods. The Kubios method returns NaN when the data is too short.
+    """
+    if freq_method != FREQ_METHOD_KUBIOS:
+        # NK2's default normalize=True divides the PSD by its maximum, so the
+        # band powers would be neither ms² nor comparable between recordings.
+        return _get_neurokit().hrv_frequency(
+            peaks, sampling_rate=1000, show=False, normalize=False
+        )
+
+    try:
+        powers = _compute_kubios_frequency_powers(np.diff(peaks))
+    except ValueError:  # too few intervals
+        powers = dict.fromkeys(("VLF", "LF", "HF", "TP", "LF_HF"), np.nan)
+    tp = powers["TP"] or np.nan
+    return pd.DataFrame(
+        {
+            "HRV_VLF": [powers["VLF"]],
+            "HRV_LF": [powers["LF"]],
+            "HRV_HF": [powers["HF"]],
+            "HRV_TP": [powers["TP"]],
+            "HRV_LFHF": [powers["LF_HF"]],
+            "HRV_LFn": [powers["LF"] / tp],
+            "HRV_HFn": [powers["HF"] / tp],
+            "HRV_LnHF": [np.log(powers["HF"] or np.nan)],
+        }
+    )
+
+
 def calculate_hrv_metrics(
     nn_ms_list: list[float],
     use_windows: bool = True,
@@ -244,7 +253,6 @@ def calculate_hrv_metrics(
         )
 
     nk = _get_neurokit()
-    freq_kwargs = _hrv_frequency_kwargs(freq_method)
 
     if selected_metrics is None:
         selected_metrics = HRV_METRIC_PRESETS["Basic"]["metrics"]
@@ -295,9 +303,7 @@ def calculate_hrv_metrics(
                     for m in selected_set & frequency:
                         result[m] = powers.get(m)
                 else:
-                    hrv_freq = nk.hrv_frequency(
-                        peaks, sampling_rate=1000, show=False, **freq_kwargs
-                    )
+                    hrv_freq = hrv_frequency_frame(peaks, freq_method)
                     for m in selected_set & frequency:
                         if m == "LF_HF":
                             result["LF_HF"] = hrv_freq.get("HRV_LFHF", [None])[0]

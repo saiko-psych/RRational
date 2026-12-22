@@ -55,7 +55,7 @@ from rrational.analysis.hrv_compute import (  # noqa: E402
     results_to_wide_df as _results_to_wide_df,
     calculate_group_stats as _calculate_group_stats,
     FREQ_METHOD_NEUROKIT,
-    _hrv_frequency_kwargs,
+    hrv_frequency_frame,
 )
 
 
@@ -65,14 +65,8 @@ def _current_freq_method() -> str:
 
 
 def _hrv_freq(peaks):
-    """Compute NK2 HRV frequency metrics honoring the configured freq_method."""
-    nk = get_neurokit()
-    return nk.hrv_frequency(
-        peaks,
-        sampling_rate=1000,
-        show=False,
-        **_hrv_frequency_kwargs(_current_freq_method()),
-    )
+    """Compute HRV frequency metrics with the configured freq_method."""
+    return hrv_frequency_frame(peaks, _current_freq_method())
 
 
 _FREQ_METHOD_LABELS = {
