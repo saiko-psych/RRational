@@ -212,15 +212,28 @@ def fixpeaks_to_rr_indices(indices, n_rr: int) -> list[int]:
     return sorted({int(k) - 1 for k in indices if 1 <= int(k) <= n_rr})
 
 
-def interpolate_artifacts(rr_values, artifact_indices) -> list[float]:
+def interpolate_artifacts(
+    rr_values, artifact_indices, segment_starts=()
+) -> list[float]:
     """Replace artifact beats by linear interpolation between clean beats.
 
     A run of adjacent artifacts (e.g. an ectopic beat and its compensatory
     pause) is bridged as a whole, so no artifact value is used to correct its
     neighbour. A single artifact becomes the mean of its two neighbours, and
     runs at either end take the nearest clean value. Length is preserved; if no
-    clean beat is left, the values are returned unchanged.
+    clean beat is left, the values are returned unchanged. ``segment_starts``
+    are beats that begin a new segment (e.g. after a gap); segments are
+    corrected independently, so nothing is interpolated across a gap.
     """
+    cuts = sorted({int(i) for i in segment_starts if 0 < i < len(rr_values)})
+    if cuts:
+        edges = [0, *cuts, len(rr_values)]
+        artifacts = {int(i) for i in artifact_indices}
+        corrected: list[float] = []
+        for start, end in zip(edges, edges[1:]):
+            local = [i - start for i in artifacts if start <= i < end]
+            corrected += interpolate_artifacts(rr_values[start:end], local)
+        return corrected
     rr = np.array(rr_values, dtype=float)
     is_artifact = np.zeros(len(rr), dtype=bool)
     is_artifact[[i for i in artifact_indices if 0 <= i < len(rr)]] = True

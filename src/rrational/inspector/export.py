@@ -112,12 +112,16 @@ def _build_section_export(
         ts_from_start_ms = ((t_slice - t0) * 1000).astype(int).tolist()
         # If preprocessing is present, swap in corrected values where available
         # and mark them.
-        if (
-            preprocessing is not None
-            and preprocessing.corrected_v is not None
-            and len(preprocessing.corrected_v) == len(data.v)
-        ):
-            corrected_slice = preprocessing.corrected_v[start_idx:end_idx]
+        if preprocessing is not None or manual_added:
+            from rrational.inspector.preprocessing import correct_beats
+
+            # Correct the final artifact set, so the user's marks count too.
+            # ``corrected_v`` holds the detection's own correction only.
+            detected = preprocessing.indices if preprocessing is not None else ()
+            final_idxs = (
+                {int(i) for i in detected} | {int(i) for i in manual_added}
+            ) - {int(i) for i in manual_removed}
+            corrected_slice = correct_beats(data.v, final_idxs)[start_idx:end_idx]
             # was_corrected per beat: True where the corrected value differs
             # from the raw value
             was_corrected_arr = ~np.isclose(rr_slice, corrected_slice, equal_nan=True)
@@ -153,14 +157,15 @@ def _build_section_export(
     final_artifacts = FinalArtifactsV2()
     nn_correction = NNCorrectionV2()
 
-    if preprocessing is not None:
+    if preprocessing is not None or manual_added:
         # Cast each index to plain Python int — preprocessing.indices is
         # a numpy.int64 array and yaml.dump emits Python-object tags for
         # numpy scalars that yaml.safe_load then refuses on read-back.
         # Round 32 (PP2) — fold in the user's manual edits: add manually
         # marked beats, drop manually un-marked algorithm beats.
+        detected = preprocessing.indices if preprocessing is not None else ()
         effective_idxs = (
-            {int(i) for i in preprocessing.indices} | {int(i) for i in manual_added}
+            {int(i) for i in detected} | {int(i) for i in manual_added}
         ) - {int(i) for i in manual_removed}
         section_artifact_idxs = sorted(
             int(i - start_idx) for i in effective_idxs if start_idx <= i < end_idx
@@ -173,14 +178,15 @@ def _build_section_export(
         # specific section, so we leave the per-section breakdown
         # empty; the global count is preserved via detected_count.
         section_by_type: dict[str, int] = {}
-        artifact_detection = ArtifactDetectionV2(
-            method="lipponen2019",  # NK2 Kubios = Lipponen & Tarvainen 2019
-            threshold_pct=None,
-            run_at=timestamp,
-            detected_count=len(section_artifact_idxs),
-            by_type=section_by_type,
-            artifact_rate_detected=section_rate,
-        )
+        if preprocessing is not None:
+            artifact_detection = ArtifactDetectionV2(
+                method="lipponen2019",  # NK2 Kubios = Lipponen & Tarvainen 2019
+                threshold_pct=None,
+                run_at=timestamp,
+                detected_count=len(section_artifact_idxs),
+                by_type=section_by_type,
+                artifact_rate_detected=section_rate,
+            )
         final_artifacts = FinalArtifactsV2(
             indices=section_artifact_idxs,
             count=len(section_artifact_idxs),
@@ -188,7 +194,7 @@ def _build_section_export(
         )
         if corrections_list:
             nn_correction = NNCorrectionV2(
-                method="kubios",
+                method="kubios" if preprocessing is not None else "manual",
                 corrected_at=timestamp,
                 intervals_corrected=len(corrections_list),
             )

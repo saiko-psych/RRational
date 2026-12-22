@@ -1200,8 +1200,21 @@ def get_merged_artifacts_for_display(
             excluded = section_data.get("excluded_artifact_indices", [])
             indices_by_type = section_data.get("indices_by_type", {})
 
+            # Files from "all validated sections" up to v0.9.3 hold indices
+            # relative to the section; those scopes have no "length".
+            scope = section_data.get("scope") or {}
+            if scope.get("type") == "section" and "length" not in scope:
+                offset = scope.get("offset", 0)
+                algo_indices = [i + offset for i in algo_indices]
+                indices_by_type = {
+                    k: [i + offset for i in v]
+                    for k, v in (indices_by_type or {}).items()
+                }
+
             all_algo.extend(algo_indices)
-            all_manual.extend(manual)
+            # A mark can be stored in several overlapping sections
+            known = {m.get("original_idx") for m in all_manual}
+            all_manual.extend(m for m in manual if m.get("original_idx") not in known)
             all_excluded.extend(excluded)
 
             # Merge indices_by_type
@@ -1529,7 +1542,7 @@ def save_nn_intervals(
         section_name: The section name (e.g., "rest_pre", "music_1")
         nn_data: Dict containing the NN interval data for this section:
             {
-                "correction_method": "kubios",  # or "threshold", "none", "unknown"
+                "correction_method": "kubios",  # or "threshold", "manual", "none", "unknown"
                 "corrected_at": "2026-01-18T14:55:00",  # ISO timestamp
                 "original_beat_count": 352,
                 "artifacts_removed": 4,

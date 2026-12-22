@@ -396,3 +396,68 @@ def test_new_mark_clears_redo_stack(main_window):
     assert panel._redo_stack  # not empty
     _click_at_beat(plot, 40)  # fresh mark
     assert not panel._redo_stack
+
+
+# ---------------------------------------------------------------------
+# Manual marks reach the corrected values
+# ---------------------------------------------------------------------
+def _detect_with_two_marks(main_window):
+    """Detect, unmark the first artifact and mark a clean beat."""
+    data = _synthetic_dataset(main_window, n=400)
+    data.v[[100, 250]] = 1600.0
+    panel = main_window._browse_tab._preprocessing_panel
+    plot = main_window._browse_tab._plot
+    panel._on_detect_clicked()
+    assert {100, 250} <= {int(i) for i in panel._last_result.indices}
+    _click_at_beat(plot, 100)
+    clean = 180
+    assert clean not in panel._last_result.indices
+    _click_at_beat(plot, clean)
+    return data, panel, plot, clean
+
+
+def test_corrected_series_for_analysis_follows_the_marks(main_window):
+    data, panel, plot, clean = _detect_with_two_marks(main_window)
+    ds = main_window._datasets[main_window._active_idx]
+
+    panel._toggle_use_corrected.setChecked(True)
+    assert ds.corrected_v[100] == data.v[100]
+    assert ds.corrected_v[250] < 1000
+    assert ds.corrected_v[clean] == pytest.approx(
+        (data.v[clean - 1] + data.v[clean + 1]) / 2
+    )
+
+    # Later clicks and undo update the series, too
+    _click_at_beat(plot, 100)
+    assert ds.corrected_v[100] < 1000
+    panel.undo()
+    assert ds.corrected_v[100] == data.v[100]
+
+
+def test_export_corrects_exactly_the_final_artifacts(main_window):
+    from rrational.inspector.export import build_v2_export
+
+    data, panel, plot, clean = _detect_with_two_marks(main_window)
+    section = build_v2_export(
+        data,
+        participant_id="P",
+        preprocessing=panel._last_result,
+        manual_added=plot.manual_added_indices(),
+        manual_removed=plot.manual_removed_indices(),
+    ).sections["s"]
+    rows = section.nn_intervals.data
+    assert rows[100][1:] == [data.v[100], False]
+    assert rows[clean][1] != data.v[clean]
+    assert {i for i, row in enumerate(rows) if row[2]} == set(
+        section.final_artifacts.indices
+    )
+
+
+def test_export_applies_marks_without_a_detection(main_window):
+    from rrational.inspector.export import build_v2_export
+
+    data = _synthetic_dataset(main_window)
+    section = build_v2_export(data, participant_id="P", manual_added={50}).sections["s"]
+    assert [i for i, row in enumerate(section.nn_intervals.data) if row[2]] == [50]
+    assert section.nn_correction.method == "manual"
+    assert section.artifact_detection is None

@@ -41,6 +41,7 @@ nn_correction:
 |-------|---------|
 | `kubios` | Detection after Lipponen & Tarvainen (2019), artifacts replaced by linear interpolation |
 | `threshold` | Detection with the Malik ratio threshold (see `artifact_detection.threshold_pct`), same interpolation. Not comparable to Kubios |
+| `manual` | Only beats marked by hand were corrected, no detection was run |
 | `none` | No interval was changed |
 | `unknown` | The detection method was not recorded |
 

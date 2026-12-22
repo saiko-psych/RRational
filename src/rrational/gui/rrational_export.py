@@ -252,7 +252,7 @@ class QualityV2:
 class NNCorrectionV2:
     """NN correction metadata for a section (v2.0)."""
 
-    method: str = "none"  # "kubios", "threshold", "none", "unknown"
+    method: str = "none"  # "kubios", "threshold", "manual", "none", "unknown"
     corrected_at: str | None = None  # ISO format
     intervals_corrected: int = 0
 

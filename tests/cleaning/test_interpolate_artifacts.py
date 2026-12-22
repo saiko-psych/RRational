@@ -51,3 +51,24 @@ def test_ectopic_pairs_do_not_inflate_rmssd():
     corrected = detect_artifacts_fixpeaks(rr)["corrected_rr"]
     # Sequential midpoints gave +38 % here; bridging runs stays within 10 %.
     assert _rmssd(corrected) == pytest.approx(_rmssd(clean), rel=0.10)
+
+
+def test_segments_are_corrected_independently():
+    """Nothing is interpolated across a gap."""
+    rr = [800, 800, 1500, 600, 600, 600]
+    assert interpolate_artifacts(rr, [2], segment_starts=[3]) == [
+        800,
+        800,
+        800,
+        600,
+        600,
+        600,
+    ]
+    assert interpolate_artifacts(rr, [2], segment_starts=[0, 6]) == [
+        800,
+        800,
+        700,
+        600,
+        600,
+        600,
+    ]
