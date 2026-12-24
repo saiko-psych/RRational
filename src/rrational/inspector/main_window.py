@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import numpy as np
 from qtpy.QtCore import QEvent, QObject, Qt
 from qtpy.QtGui import QAction, QKeySequence
 from qtpy.QtWidgets import (
@@ -135,6 +136,7 @@ class MainWindow(QMainWindow):
         # attribute so panels / dialogs can record without going through
         # extra plumbing.
         self.history = HistoryRecorder()
+        self.history.on_change = self._refresh_info_dock
 
         # Currently-open project (or None for the global / "ad-hoc" workspace).
         # When set, the persistence layer redirects sequence/group state into
@@ -1284,8 +1286,9 @@ class MainWindow(QMainWindow):
             "<tr><td><b>End</b></td><td>Jump to end of recording</td></tr>"
             "<tr><td><b>Left / Right</b></td><td>Pan 25% of viewport</td></tr>"
             "<tr><td><b>Up / Down</b></td><td>Zoom out / Zoom in</td></tr>"
-            "<tr><td><b>Mouse drag</b></td><td>Pan plot</td></tr>"
-            "<tr><td><b>Mouse wheel</b></td><td>Zoom around cursor</td></tr>"
+            "<tr><td><b>Mouse drag</b></td><td>Pan along time</td></tr>"
+            "<tr><td><b>Mouse wheel</b></td><td>Zoom time around cursor</td></tr>"
+            "<tr><td><b>Mouse wheel on RR axis</b></td><td>Zoom RR range</td></tr>"
             "<tr><td><b>Right-click</b></td><td>Plot context menu</td></tr>"
             "<tr><td colspan='2'><hr></td></tr>"
             # Round 25 — the F1 reference was missing the plot shortcuts
@@ -2782,7 +2785,6 @@ class MainWindow(QMainWindow):
         for tab in self._tabs:
             tab.on_active_dataset_changed(data)
         self._refresh_status_context()
-        self._refresh_info_dock()
 
     def _refresh_info_dock(self) -> None:
         """Push a fresh snapshot to the right-side InfoDock (Cluster C5).
@@ -2831,6 +2833,8 @@ class MainWindow(QMainWindow):
         PlotWidget. Safe to call at any time — when nothing is loaded,
         everything reads as zero / em-dash.
         """
+        # The dock shows the same counts, so both are always refreshed together.
+        self._refresh_info_dock()
         if not hasattr(self, "_status_context"):
             return
         plot = getattr(getattr(self, "_browse_tab", None), "_plot", None)
@@ -3021,6 +3025,12 @@ class MainWindow(QMainWindow):
             return None
         return self._datasets[self._active_idx].data
 
+    @staticmethod
+    def _count_beats(data, t_start: float, t_end: float) -> int:
+        """Number of beats between two times, both included."""
+        inside = (data.t >= t_start) & (data.t <= t_end) & np.isfinite(data.v)
+        return int(np.count_nonzero(inside))
+
     def _on_section_edited(self, name: str, t_start: float, t_end: float) -> None:
         """Drag finished on a region — update the in-memory SectionMeta
         AND persist the new bounds into sections.yml."""
@@ -3032,7 +3042,9 @@ class MainWindow(QMainWindow):
             if sec.name == name:
                 sec.t_start = float(t_start)
                 sec.t_end = float(t_end)
+                sec.beat_count = self._count_beats(data, sec.t_start, sec.t_end)
                 break
+        self._browse_tab.on_workspace_changed()
         # Persist into sections.yml — preserve any existing definition
         # fields (label, start_events, end_events, description) and only
         # update t_start / t_end. Sections that were never defined in the
@@ -3130,23 +3142,17 @@ class MainWindow(QMainWindow):
             return
         name_a = f"{name}_a"
         name_b = f"{name}_b"
-        # Estimate beat counts proportionally to time (cheap; the actual
-        # NN array isn't held by SectionMeta).
-        total_dur = target.t_end - target.t_start
-        frac_a = (snapped - target.t_start) / total_dur if total_dur > 0 else 0.5
-        n_a = max(1, int(round(target.beat_count * frac_a)))
-        n_b = max(1, target.beat_count - n_a)
         new_a = SectionMeta(
             name=name_a,
             t_start=target.t_start,
             t_end=snapped,
-            beat_count=n_a,
+            beat_count=self._count_beats(data, target.t_start, snapped),
         )
         new_b = SectionMeta(
             name=name_b,
             t_start=snapped,
             t_end=target.t_end,
-            beat_count=n_b,
+            beat_count=self._count_beats(data, snapped, target.t_end),
         )
         # Replace the old section with the two halves at the same position.
         idx = data.sections.index(target)

@@ -42,6 +42,9 @@ STEP_LABELS: dict[int, str] = {
     4: "Save",
 }
 
+# Four buttons plus three arrows have to fit the 340 px preprocessing dock.
+STEP_MIN_WIDTH = 66
+
 # Long-form hover text — explains what each step actually does.
 STEP_TOOLTIPS: dict[int, str] = {
     1: "Load raw recording — opens a participant file from disk",
@@ -66,25 +69,19 @@ _VALID_STATES = frozenset({"done", "active", "locked"})
 _STYLE: dict[str, str] = {
     "done": (
         "QPushButton { background-color: #5ab896; color: #1a1d22; "
-        "border: 1px solid #4a9d80; border-radius: 4px; padding: 6px 10px; "
-        "font-weight: 600; letter-spacing: 0.3px; }"
+        "border: 1px solid #4a9d80; border-radius: 4px; padding: 6px 2px; "
+        "font-weight: 600; }"
     ),
     "active": (
         "QPushButton { background-color: #e8a13a; color: #1a1d22; "
-        "border: 1px solid #c98a2a; border-radius: 4px; padding: 6px 10px; "
-        "font-weight: 600; letter-spacing: 0.3px; }"
+        "border: 1px solid #c98a2a; border-radius: 4px; padding: 6px 2px; "
+        "font-weight: 600; }"
     ),
-    # Round 33 (W1) — the locked state uses palette() roles (resolved by Qt
-    # at render time from the app palette, no import needed) so it stays
-    # legible in BOTH themes. The old hardcoded dark-surface hex rendered as
-    # dark-on-dark and became invisible under the light preset. The done /
-    # active states keep their brand accent hex (jade / amber) — those are
-    # identical in both themes and their dark #1a1d22 text reads on both.
-    "locked": (
-        "QPushButton { background-color: palette(button); color: palette(mid); "
-        "border: 1px solid palette(midlight); border-radius: 4px; padding: 6px 10px; "
-        "letter-spacing: 0.3px; }"
-    ),
+    # The locked colours live in the app theme (``QPushButton[stepLocked]``) so
+    # they follow dark / light. ``palette()`` roles do not: the theme is pure
+    # QSS and never sets a QPalette, so they resolved to Qt's light defaults
+    # and showed pale grey on white inside the dark theme.
+    "locked": "",
 }
 
 # Plain unicode prefixes - per CLAUDE.md no-emoji rule we stick to
@@ -133,7 +130,7 @@ class WorkflowStepper(QWidget):
             # scale has to come from the theme module.
             from rrational.inspector.style.theme import scaled
 
-            btn.setMinimumWidth(scaled(78))
+            btn.setMinimumWidth(scaled(STEP_MIN_WIDTH))
             btn.setToolTip(STEP_TOOLTIPS[step])
             # Use lambda default-arg trick to capture the step index.
             btn.clicked.connect(lambda _checked, s=step: self.step_clicked.emit(s))
@@ -158,7 +155,7 @@ class WorkflowStepper(QWidget):
         """Rescale the per-button minimum width to the live UI-zoom factor so
         the step labels keep fitting when the user zooms in/out."""
         for btn in self._buttons.values():
-            btn.setMinimumWidth(round(78 * scale))
+            btn.setMinimumWidth(round(STEP_MIN_WIDTH * scale))
         self.updateGeometry()
 
     def set_step_states(self, states: dict[int, str]) -> None:
@@ -178,7 +175,11 @@ class WorkflowStepper(QWidget):
             if step not in self._buttons:
                 continue
             btn = self._buttons[step]
+            btn.setProperty("stepLocked", state == "locked")
             btn.setStyleSheet(_STYLE[state])
+            # A changed property only takes effect after a re-polish.
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
             btn.setText(_PREFIX[state] + STEP_LABELS[step])
             # Locked steps stay clickable so the panel can show the
             # "complete the previous step first" hint via tooltip /

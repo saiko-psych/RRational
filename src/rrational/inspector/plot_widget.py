@@ -35,7 +35,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import pyqtgraph as pg
-from qtpy.QtCore import Qt, Signal
+from qtpy.QtCore import Qt, QTimer, Signal
 from qtpy.QtGui import QColor, QKeySequence, QShortcut
 
 from rrational.inspector.exclusion_persistence import ExclusionZone
@@ -68,6 +68,9 @@ if TYPE_CHECKING:
 __all__ = ["RRPlotWidget", "ExclusionZone", "ExclusionRegion"]
 
 PAN_FRACTION = 0.25  # fraction of the visible window per Left/Right press
+# A click this close to a drawn beat means that beat.
+CLICK_RADIUS_PX = 12
+
 ZOOM_FACTOR = 1.25  # multiplicative zoom per Up/Down press
 JUMP_WINDOW_S = 60.0  # Home/End viewport size
 LINE_COLOR = "#2E86AB"  # matches Scientific theme accent in color_scheme.py
@@ -135,6 +138,13 @@ class RRViewBox(pg.ViewBox):
     def set_annotation_mode(self, enabled: bool) -> None:
         self._annotation_mode = bool(enabled)
 
+    def wheelEvent(self, ev, axis=None) -> None:  # noqa: N802 — Qt API
+        # Over the plot the wheel zooms TIME only, like the Up / Down keys.
+        # PyQtGraph's default also shrinks the RR range around the cursor, so
+        # the signal left the view after a few steps. Over the RR axis itself
+        # (``axis=1``) the wheel still zooms the RR range.
+        super().wheelEvent(ev, axis=0 if axis is None else axis)
+
     def mouseDragEvent(self, ev, axis=None) -> None:  # noqa: N802 — Qt API
         # In exclusion / annotation mode we intercept LEFT-button drags
         # only. Middle / right keep their stock zoom/menu semantics so
@@ -143,6 +153,9 @@ class RRViewBox(pg.ViewBox):
             self._exclusion_mode or self._annotation_mode
         ) and ev.button() == Qt.LeftButton
         if not intercept:
+            # Pan along time only; the rubber-band zoom needs ``axis=None``.
+            if axis is None and self.state["mouseMode"] == pg.ViewBox.PanMode:
+                axis = 0
             return super().mouseDragEvent(ev, axis=axis)
         ev.accept()
         if ev.isFinish():
@@ -267,6 +280,13 @@ class RRPlotWidget(pg.PlotWidget):
         # (mne-qt-browser issue #82).
         self._section_regions: list[SectionRegion] = []
         self._event_markers: list[EventMarker] = []
+        # Coalesces bursts of range changes into one label layout.
+        self._label_timer = QTimer(self)
+        self._label_timer.setSingleShot(True)
+        self._label_timer.setInterval(0)
+        self._label_timer.timeout.connect(self._stagger_event_labels)
+        self.getViewBox().sigRangeChanged.connect(lambda *_: self._label_timer.start())
+        self.getViewBox().sigResized.connect(lambda *_: self._label_timer.start())
         self._sections_by_label: dict[str, SectionRegion] = {}
 
         # Artifact overlay — one ScatterPlotItem holds every artifact
@@ -586,7 +606,28 @@ class RRPlotWidget(pg.PlotWidget):
         marker = EventMarker(meta.t, meta.label, color)
         self.addItem(marker)
         self._event_markers.append(marker)
+        self._label_timer.start()
         return marker
+
+    def _stagger_event_labels(self) -> None:
+        """Move event labels that would cover each other to a lower row."""
+        height = self.getViewBox().height()
+        x_lo, x_hi = self.getViewBox().viewRange()[0]
+        shown = [m for m in self._event_markers if x_lo <= m.value() <= x_hi]
+        if height <= 0 or not shown:
+            return
+        row_ends: list[float] = []  # right edge of the last label in each row
+        for marker in sorted(shown, key=lambda m: m.value()):
+            box = marker.label.sceneBoundingRect()
+            for row, end in enumerate(row_ends):
+                if box.left() > end:
+                    break
+            else:
+                row = len(row_ends)
+                row_ends.append(0.0)
+            row_ends[row] = box.right()
+            step = (box.height() + 2) / height
+            marker.label.setPosition(max(0.05, 0.95 - row * step))
 
     def set_sections_visible(self, visible: bool) -> None:
         """Show or hide every SectionRegion band without dropping them."""
@@ -734,6 +775,32 @@ class RRPlotWidget(pg.PlotWidget):
             return None
         return best
 
+    def _beat_at_click(self, t_click: float, v_click: float) -> int | None:
+        """Return the beat the user pointed at with a click at (time, RR).
+
+        A beat drawn within ``CLICK_RADIUS_PX`` of the pointer wins. Time
+        alone cannot decide this: zoomed out, many beats share one pixel
+        column, and HRV Logger stores whole seconds, so two short beats often
+        carry the same time. Away from every beat the nearest one in time is
+        taken, and RR decides between beats with the same time.
+        """
+        nearest = self._nearest_finite_beat(t_click)
+        if nearest is None:
+            return None
+        px_t, px_v = self.getViewBox().viewPixelSize()
+        if px_t > 0 and px_v > 0:
+            dist = np.hypot(
+                (self._times - t_click) / px_t, (self._values - v_click) / px_v
+            )
+            dist[~np.isfinite(dist)] = np.inf
+            hit = int(np.argmin(dist))
+            if dist[hit] <= CLICK_RADIUS_PX:
+                return hit
+        same_time = np.nonzero(
+            (self._times == self._times[nearest]) & np.isfinite(self._values)
+        )[0]
+        return int(same_time[np.argmin(np.abs(self._values[same_time] - v_click))])
+
     def _on_scene_mouse_clicked(self, ev) -> None:
         """Route scene clicks into manual-mark or annotation handlers.
 
@@ -769,7 +836,7 @@ class RRPlotWidget(pg.PlotWidget):
 
         # Manual-mark mode click → toggle artifact at nearest beat.
         if self._manual_mark_mode:
-            idx = self._nearest_finite_beat(t_click)
+            idx = self._beat_at_click(t_click, float(data_pos.y()))
             if idx is None:
                 return
             # Eating the event prevents the ViewBox from also interpreting
