@@ -117,3 +117,59 @@ def test_ectopic_pairs_are_bridged(app, method):
         tuple(rr), tuple(_timestamps(rr)), method=method
     )
     assert _rmssd(result["corrected_rr"]) == pytest.approx(_rmssd(clean), rel=0.05)
+
+
+def _ends(app, rr, method, **kwargs):
+    """Last two beats of every window that the detection used."""
+    result = app.cached_artifact_detection(
+        tuple(rr), tuple(_timestamps(rr)), method=method, **kwargs
+    )
+    ends = [s["end_beat"] for s in result["segment_stats"]] or [len(rr)]
+    return [i for end in ends for i in (end - 2, end - 1)]
+
+
+@pytest.mark.parametrize("factor", [0.6, 1.6])
+@pytest.mark.parametrize("method", LIPPONEN)
+def test_last_two_beats_are_checked(app, method, factor):
+    """NeuroKit2 alone skips them, at the end of each window it is given."""
+    clean = _clean()
+    ends = _ends(app, clean, method, window_s=200)
+    assert len(ends) == (2 if method == "lipponen2019" else 8)
+    for i in ends:
+        rr = list(clean)
+        rr[i] = int(rr[i] * factor)
+        result = app.cached_artifact_detection(
+            tuple(rr), tuple(_timestamps(rr)), method=method, window_s=200
+        )
+        assert i in result["artifact_indices"], i
+        assert max(result["artifact_indices"]) < len(rr)
+        assert len(result["corrected_rr"]) == len(rr)
+        assert abs(result["corrected_rr"][i] - clean[i]) < 100
+
+
+@pytest.mark.parametrize("method", LIPPONEN)
+def test_last_two_beats_before_a_gap_are_checked(app, method):
+    clean = _clean()
+    for i in (448, 449):
+        rr = list(clean)
+        rr[i] = 1400
+        result = app.run_segmented_artifact_detection_at_gaps(
+            rr, _timestamps(rr), {450}, method=method
+        )
+        assert i in result["artifact_indices"]
+
+
+def test_short_rest_after_the_last_window_is_checked(app):
+    """Fewer than 10 beats after the last full window were never checked."""
+    rr = [800 + (i % 5) * 8 for i in range(255)]  # 100 s = 122.5 beats
+    rr[250] = 1400
+    result = app.cached_artifact_detection(
+        tuple(rr),
+        tuple(_timestamps(rr)),
+        method="lipponen2019_segmented",
+        window_s=100,
+    )
+    assert 250 in result["artifact_indices"]
+    stats = result["segment_stats"]
+    assert stats[-1]["end_beat"] == 255
+    assert sum(s["n_beats"] for s in stats) == 255

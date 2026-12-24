@@ -82,6 +82,8 @@ RRational uses **time-based segmentation** (Quigley 2024): the recording is divi
 3. Classify each beat: normal, ectopic, long, short, missed, or extra
 4. Assign quality grade per segment (Excellent/Good/Moderate/Poor based on artifact rate)
 
+NeuroKit2 does not check the last two beats of its input. RRational therefore adds two beats behind each window for the detection: the next beats of the recording or, before a gap and at the end, mirrored ones. Fewer than 10 beats left after the last window are checked together with that window.
+
 **Detection scope options**:
 
 | Scope | What it analyzes |

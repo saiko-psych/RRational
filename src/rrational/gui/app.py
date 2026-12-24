@@ -501,9 +501,10 @@ def generate_artifact_diagnostic_plots(rr_values: list[float]) -> bytes | None:
         return None
 
     import io
-    import numpy as np
     import matplotlib
     import matplotlib.pyplot as plt
+
+    from rrational.cleaning.quality import fixpeaks_input
 
     # Force Agg backend for figure generation
     original_backend = matplotlib.get_backend()
@@ -511,9 +512,7 @@ def generate_artifact_diagnostic_plots(rr_values: list[float]) -> bytes | None:
 
     try:
         nk = get_neurokit()
-        rr_ms = np.array(rr_values, dtype=float)
-        peak_indices = np.cumsum(rr_ms).astype(int)
-        peak_indices = np.insert(peak_indices, 0, 0)
+        peak_indices = fixpeaks_input(rr_values)
 
         was_interactive = plt.isinteractive()
         plt.ioff()
@@ -962,6 +961,7 @@ def cached_artifact_detection(
         import numpy as np
 
         from rrational.cleaning.quality import (
+            fixpeaks_input,
             fixpeaks_to_rr_indices,
             interpolate_artifacts,
         )
@@ -1015,6 +1015,14 @@ def cached_artifact_detection(
             time_segments = generate_segments(
                 rr_array, window_s=effective_window_s, overlap_pct=0.0
             )
+            # A rest too short for its own detection belongs to the window before
+            if len(time_segments) > 1 and time_segments[-1].n_beats < 10:
+                rest = time_segments.pop()
+                last = time_segments[-1]
+                last.beat_end = rest.beat_end
+                last.end_ms = rest.end_ms
+                last.n_beats += rest.n_beats
+                last.duration_s += rest.duration_s
 
             # Initialize combined results
             artifact_indices_set = set()
@@ -1034,9 +1042,9 @@ def cached_artifact_detection(
                 if len(segment_rr) < 10:
                     continue
 
-                # Create peak indices for this segment
-                peak_indices = np.cumsum(segment_rr).astype(int)
-                peak_indices = np.insert(peak_indices, 0, 0)
+                peak_indices = fixpeaks_input(
+                    segment_rr, following=rr_array[seg.beat_end :]
+                )
 
                 segment_artifacts = 0
                 try:
@@ -1122,8 +1130,7 @@ def cached_artifact_detection(
 
             nk = get_neurokit()
             rr_array = np.array(rr_list, dtype=float)
-            peak_indices = np.cumsum(rr_array).astype(int)
-            peak_indices = np.insert(peak_indices, 0, 0)
+            peak_indices = fixpeaks_input(rr_array)
 
             # TWO-PHASE APPROACH:
             # Phase 1: DETECTION with iterative=FALSE and show=TRUE

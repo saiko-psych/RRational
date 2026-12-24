@@ -201,6 +201,22 @@ def detect_time_gaps(
         return empty
 
 
+def fixpeaks_input(rr_values, following=()) -> np.ndarray:
+    """Peak positions (ms) for NeuroKit2's ``signal_fixpeaks``.
+
+    NeuroKit2 never checks the last two intervals of its input: its loop runs
+    ``while i < rr.size - 2``. So two intervals are added at the end, the ones
+    in ``following`` (the next beats of the same recording) or else mirrored
+    ones. ``fixpeaks_to_rr_indices`` drops them from the result again.
+    """
+    rr = np.asarray(rr_values, dtype=float)
+    after = np.asarray(following, dtype=float)[:2]
+    rr = np.pad(np.concatenate([rr, after]), (0, 2 - len(after)), mode="reflect")
+    # int64: the platform default is 32 bit on some Windows builds and wraps
+    # for recordings longer than about 25 days
+    return np.insert(np.cumsum(rr).astype(np.int64), 0, 0)
+
+
 def fixpeaks_to_rr_indices(indices, n_rr: int) -> list[int]:
     """Map NeuroKit2 ``signal_fixpeaks`` artifact indices to RR indices.
 
@@ -244,9 +260,7 @@ def interpolate_artifacts(
     return rr.tolist()
 
 
-def detect_artifacts_fixpeaks(
-    rr_values: list[int], sampling_rate: int = 1000, check_end: bool = False
-) -> dict:
+def detect_artifacts_fixpeaks(rr_values: list[int], sampling_rate: int = 1000) -> dict:
     """Detect and correct artifacts using NeuroKit2's Kubios algorithm.
 
     Two-phase approach: detection with iterative=False (comprehensive),
@@ -255,9 +269,6 @@ def detect_artifacts_fixpeaks(
     Args:
         rr_values: RR interval values in ms.
         sampling_rate: Sampling rate (1000 for ms intervals).
-        check_end: Also check the last two beats. NeuroKit2 never does, because
-            its loop stops two beats before the end. With this option it sees
-            two mirrored beats after the end, which are not part of the result.
 
     Returns:
         dict with the following keys:
@@ -292,13 +303,7 @@ def detect_artifacts_fixpeaks(
 
     try:
         rr_array = np.array(rr_values, dtype=float)
-        # Round 28 — astype(int) defaults to the platform native int
-        # (32-bit on Windows builds), which silently wraps to negative
-        # for any cumulative ms total > 2^31 (~25 days). Explicit int64
-        # so 24h+ Holter recordings keep monotonic peak indices.
-        checked = np.pad(rr_array, (0, 2), mode="reflect") if check_end else rr_array
-        peak_indices = np.cumsum(checked).astype(np.int64)
-        peak_indices = np.insert(peak_indices, 0, 0)
+        peak_indices = fixpeaks_input(rr_array)
 
         # Detection: iterative=False finds ALL artifacts
         info, _ = nk.signal_fixpeaks(
@@ -330,7 +335,7 @@ def detect_artifacts_fixpeaks(
             elif not isinstance(indices, list):
                 indices = []
             in_data = fixpeaks_to_rr_indices(indices, len(rr_values))
-            artifacts[key] = len(in_data if check_end else indices)
+            artifacts[key] = len(in_data)
             artifact_indices.update(in_data)
 
         total_artifacts = sum(artifacts.values())

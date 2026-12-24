@@ -173,7 +173,6 @@ def detect_artifacts(v: np.ndarray, t: np.ndarray | None = None) -> Preprocessin
     for segment in segments:
         result = detect_artifacts_fixpeaks(
             rr_values=[int(round(x)) for x in v[segment].tolist()],
-            check_end=True,  # beats before a gap are often artifacts
         )
         if result.get("error"):
             return PreprocessingResult(
