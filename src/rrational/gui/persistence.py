@@ -908,6 +908,7 @@ def save_artifact_corrections(
     segment_beats: int | None = None,
     indices_by_type: dict[str, list[int]] | None = None,
     segment_boundaries: list[int] | None = None,
+    marks_changed: bool = False,
 ) -> Path:
     """Save artifact corrections (algorithm-detected, manual markings, and exclusions) to YAML.
 
@@ -937,6 +938,8 @@ def save_artifact_corrections(
         indices_by_type: Dict mapping artifact type to list of indices (ectopic, missed, extra, longshort)
         segment_boundaries: Beats after gaps, where the detection started a new segment
             (optional; needed to correct the beats again in a later session)
+        marks_changed: Saved by the inspector, which does not write NN intervals.
+            The Streamlit app then renews them with the next export.
 
     Returns:
         Path to the saved file
@@ -1012,6 +1015,8 @@ def save_artifact_corrections(
         section_data["indices_by_type"] = indices_by_type
     if segment_boundaries:
         section_data["segment_boundaries"] = [int(i) for i in segment_boundaries]
+    if marks_changed:
+        section_data["marks_changed"] = section_data["saved_at"]
 
     # Handle overlapping sections: newer detection replaces overlapping older ones
     # Rule 1: Saving "_full" clears all section-specific artifacts (full replaces everything)
@@ -1035,6 +1040,117 @@ def save_artifact_corrections(
         yaml.safe_dump(existing_data, f, default_flow_style=False, allow_unicode=True)
 
     return artifact_file
+
+
+def update_marks(
+    folder: Path,
+    participant_id: str,
+    add: list[dict],
+    remove: set[int],
+    sections: dict[str, tuple[int, int]],
+) -> set[int]:
+    """Add and remove single marks in the artifact file, for the inspector.
+
+    Everything else in the file stays as it is. ``add`` are marks with the beat
+    of the recording as ``original_idx`` and ``plot_idx``. ``sections`` (first
+    beat, end exclusive) are used for marks outside every saved detection.
+
+    Returns the beats in ``add`` that could not be stored: the detection of
+    their section is missing or older than v0.9.4, and a mark alone would
+    replace its corrections.
+    """
+    from datetime import datetime
+
+    artifact_file = Path(folder) / f"{participant_id}_artifacts.yml"
+    data = {}
+    if artifact_file.exists():
+        with open(artifact_file, "r", encoding="utf-8") as f:
+            data = yaml.safe_load(f) or {}
+        if data and "sections" not in data:
+            return {m["original_idx"] for m in add}
+    records = data.setdefault("sections", {})
+    now = datetime.now().isoformat()
+    changed = False
+    missing = {m["original_idx"] for m in add}
+
+    for name, record in records.items():
+        scope = record.get("scope") or {}
+        if name == "_full":
+            inside = add
+        elif scope.get("length") is None:
+            inside = []  # indices relative to the section (up to v0.9.3)
+        else:
+            start = scope.get("offset", 0)
+            end = start + scope["length"]
+            inside = [m for m in add if start <= m["original_idx"] < end]
+        beats = {m["original_idx"] for m in inside}
+        missing -= beats
+        old = record.get("manual_artifacts") or []
+        excluded = record.get("excluded_artifact_indices") or []
+        # Marks without plot_idx are positions in a file of the inspector up to
+        # v0.9.3, not beats of the recording
+        kept = [
+            m
+            for m in old
+            if "plot_idx" not in m or m.get("original_idx") not in beats | remove
+        ]
+        # A mark replaces an exclusion, which returns if the mark is removed
+        restored = {
+            m["original_idx"]
+            for m in old
+            if m not in kept and m["original_idx"] in remove and m.get("was_excluded")
+        }
+        new = kept + [
+            {**m, "was_excluded": True} if m["original_idx"] in excluded else m
+            for m in inside
+        ]
+        new_excluded = [i for i in excluded if i not in beats]
+        new_excluded += sorted(restored - set(new_excluded))
+        if new != old or new_excluded != excluded:
+            record["manual_artifacts"] = new
+            record["excluded_artifact_indices"] = new_excluded
+            record["marks_changed"] = now  # the NN intervals are outdated
+            changed = True
+
+    saved_nn = set()
+    metadata_file = Path(folder) / f"{participant_id}_nn_metadata.yml"
+    if metadata_file.exists():
+        with open(metadata_file, "r", encoding="utf-8") as f:
+            saved_nn = set((yaml.safe_load(f) or {}).get("sections") or {})
+    wider = {"_full", "measurement", "first_measurement", "second_measurement"}
+    for name, (start, end) in sections.items():
+        inside = [m for m in add if start <= m["original_idx"] < end]
+        inside = [m for m in inside if m["original_idx"] in missing]
+        if not inside or name in records or saved_nn & (wider | {name}):
+            continue
+        records[name] = {
+            "algorithm_artifact_indices": [],
+            "algorithm_method": "none",
+            "algorithm_threshold": None,
+            "manual_artifacts": inside,
+            "excluded_artifact_indices": [],
+            "scope": {
+                "type": "section",
+                "name": name,
+                "offset": start,
+                "length": end - start,
+            },
+            "saved_at": now,
+            "marks_changed": now,
+        }
+        missing -= {m["original_idx"] for m in inside}
+        changed = True
+
+    if changed:
+        data.update(
+            participant_id=participant_id,
+            format_version="1.3",
+            source_type="rrational_toolkit",
+            last_modified=now,
+        )
+        with open(artifact_file, "w", encoding="utf-8") as f:
+            yaml.safe_dump(data, f, default_flow_style=False, allow_unicode=True)
+    return missing
 
 
 def drop_removed_marks(
@@ -1278,6 +1394,7 @@ def get_merged_artifacts_for_display(
                 "method": section_data.get("algorithm_method"),
                 "scope": section_data.get("scope"),
                 "saved_at": section_data.get("saved_at"),
+                "marks_changed": section_data.get("marks_changed"),
             }
     else:
         # Legacy format

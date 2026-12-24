@@ -501,9 +501,10 @@ def generate_artifact_diagnostic_plots(rr_values: list[float]) -> bytes | None:
         return None
 
     import io
-    import numpy as np
     import matplotlib
     import matplotlib.pyplot as plt
+
+    from rrational.cleaning.quality import fixpeaks_input
 
     # Force Agg backend for figure generation
     original_backend = matplotlib.get_backend()
@@ -511,9 +512,7 @@ def generate_artifact_diagnostic_plots(rr_values: list[float]) -> bytes | None:
 
     try:
         nk = get_neurokit()
-        rr_ms = np.array(rr_values, dtype=float)
-        peak_indices = np.cumsum(rr_ms).astype(int)
-        peak_indices = np.insert(peak_indices, 0, 0)
+        peak_indices = fixpeaks_input(rr_values)
 
         was_interactive = plt.isinteractive()
         plt.ioff()
@@ -678,6 +677,11 @@ def restore_detection(records: dict, section_beats: dict, timestamps, rr_values)
     for name, record in records.items():
         scope = record.get("scope") or {}
         offset, length = scope.get("offset", 0), scope.get("length")
+        if record.get("algorithm_method") == "none" and name in section_beats:
+            # Only marks from the inspector. It does not know beats of the
+            # section that an exclusion zone removed from the export.
+            offset, end = section_beats[name]
+            length = end - offset
         if name == "_full":
             offset, length = 0, len(rr_values)
         elif length is None:  # files up to v0.9.3
@@ -805,11 +809,37 @@ def saved_state_is_current(
     marks = {m.get("original_idx") for m in manual_artifacts or ()}
     if marks != {m.get("original_idx") for m in saved["manual_artifacts"]}:
         return False
+    if any("plot_idx" not in m for m in saved["manual_artifacts"]):
+        return False  # set in the inspector up to v0.9.3, never applied
     if set(exclusions or ()) != set(saved["excluded_artifact_indices"]):
         return False
     nn = load_nn_intervals(participant_id, data_dir=data_dir, project_path=project_path)
-    names = artifact_data.get("sections_results") or {"_full"}
-    return set(names) <= set((nn or {}).get("sections") or {})
+    nn_sections = (nn or {}).get("sections") or {}
+    if any(info.get("marks_changed") for info in saved["sections_info"].values()):
+        return False  # marks set in the inspector are not in the NN data yet
+    return set(artifact_data.get("sections_results") or {"_full"}) <= set(nn_sections)
+
+
+def newer_inspector_marks(participant_id, data_dir, project_path) -> bool:
+    """True if the inspector changed marks after this session loaded the file.
+
+    Saving would overwrite them with the marks of this session.
+    """
+    from rrational.gui.persistence import get_merged_artifacts_for_display
+
+    saved = get_merged_artifacts_for_display(participant_id, data_dir, project_path)
+    changes = [
+        info.get("marks_changed") or "" for info in saved["sections_info"].values()
+    ]
+    return max(changes, default="") > (
+        st.session_state.get(f"marks_loaded_at_{participant_id}") or ""
+    )
+
+
+NEWER_MARKS_MESSAGE = (
+    "Not saved: marks were changed in the inspector after you opened this "
+    "participant. Reload the page to use them, then save again."
+)
 
 
 def save_section_results(
@@ -956,6 +986,47 @@ def save_section_results(
     return len(sections_results)
 
 
+def renew_outdated_sections(
+    participant_id,
+    section_beats,
+    timestamps,
+    rr_values,
+    manual_artifacts,
+    exclusions,
+    data_dir,
+    project_path,
+) -> None:
+    """Save sections again whose marks were changed in the inspector.
+
+    Saving a new detection only renews its own sections. The export would list
+    the marks of the others, but not correct these beats.
+    """
+    from rrational.gui.persistence import load_artifact_corrections, load_nn_intervals
+
+    saved = load_artifact_corrections(participant_id, data_dir, project_path)
+    records = {
+        name: record
+        for name, record in ((saved or {}).get("sections") or {}).items()
+        if record.get("marks_changed") and name != "_full"
+    }
+    if not records:
+        return
+    nn = load_nn_intervals(participant_id, data_dir=data_dir, project_path=project_path)
+    records, _ = records_matching_recording(
+        records, (nn or {}).get("sections") or {}, section_beats, timestamps
+    )
+    outdated = restore_detection(records, section_beats, timestamps, rr_values)
+    if outdated:
+        save_section_results(
+            participant_id,
+            outdated,
+            manual_artifacts,
+            exclusions,
+            data_dir,
+            project_path,
+        )
+
+
 @st.cache_data(show_spinner=False, ttl=300)
 def cached_artifact_detection(
     rr_values_tuple,
@@ -1003,10 +1074,12 @@ def cached_artifact_detection(
         import numpy as np
 
         from rrational.cleaning.quality import (
+            fixpeaks_input,
             fixpeaks_to_rr_indices,
             interpolate_artifacts,
         )
 
+        detection_warning = None
         # Initialize diagnostic_bytes for all methods (only kubios/lipponen will populate it)
         diagnostic_bytes = None
 
@@ -1035,20 +1108,7 @@ def cached_artifact_detection(
             # Segmented Lipponen/Kubios - process long recordings in chunks for better sensitivity
             # Lipponen2019 uses NeuroKit2's Kubios method (Lipponen & Tarvainen, 2019)
             if get_neurokit() is None:
-                return {
-                    "artifact_indices": [],
-                    "artifact_timestamps": [],
-                    "artifact_rr": [],
-                    "total_artifacts": 0,
-                    "artifact_ratio": 0.0,
-                    "by_type": {},
-                    "indices_by_type": {},
-                    "method": method,
-                    "segment_stats": [],
-                    "corrected_rr": rr_list,
-                    "corrected_timestamps": timestamps_list,
-                    "original_rr": rr_list,
-                }
+                raise RuntimeError("NeuroKit2 is not available")
 
             from rrational.gui.segmentation import (
                 generate_segments,
@@ -1068,6 +1128,14 @@ def cached_artifact_detection(
             time_segments = generate_segments(
                 rr_array, window_s=effective_window_s, overlap_pct=0.0
             )
+            # A rest too short for its own detection belongs to the window before
+            if len(time_segments) > 1 and time_segments[-1].n_beats < 10:
+                rest = time_segments.pop()
+                last = time_segments[-1]
+                last.beat_end = rest.beat_end
+                last.end_ms = rest.end_ms
+                last.n_beats += rest.n_beats
+                last.duration_s += rest.duration_s
 
             # Initialize combined results
             artifact_indices_set = set()
@@ -1079,6 +1147,7 @@ def cached_artifact_detection(
                 "longshort": set(),
             }
             segment_stats = []  # Track per-segment artifact percentages
+            window_errors = []
 
             for seg in time_segments:
                 segment_rr = rr_array[seg.beat_start : seg.beat_end]
@@ -1086,9 +1155,9 @@ def cached_artifact_detection(
                 if len(segment_rr) < 10:
                     continue
 
-                # Create peak indices for this segment
-                peak_indices = np.cumsum(segment_rr).astype(int)
-                peak_indices = np.insert(peak_indices, 0, 0)
+                peak_indices = fixpeaks_input(
+                    segment_rr, following=rr_array[seg.beat_end :]
+                )
 
                 segment_artifacts = 0
                 try:
@@ -1116,8 +1185,8 @@ def cached_artifact_detection(
 
                     segment_artifacts = len(segment_artifact_indices)
 
-                except Exception:
-                    pass
+                except Exception as e:
+                    window_errors.append(e)
 
                 # Update segment with artifact info
                 seg.artifact_count = segment_artifacts
@@ -1145,6 +1214,15 @@ def cached_artifact_detection(
                     }
                 )
 
+            if window_errors:
+                n_windows = len(segment_stats)
+                if len(window_errors) == n_windows:
+                    raise window_errors[0]
+                detection_warning = (
+                    f"{len(window_errors)} of {n_windows} windows could not be "
+                    f"checked for artifacts ({window_errors[0]})"
+                )
+
             artifact_indices = sorted(artifact_indices_set)
             # Convert indices_by_type sets to sorted lists
             indices_by_type = {k: sorted(v) for k, v in indices_by_type.items()}
@@ -1157,20 +1235,7 @@ def cached_artifact_detection(
         elif method in ("kubios", "lipponen2019"):
             # Single-pass Lipponen/Kubios method (Lipponen & Tarvainen, 2019)
             if get_neurokit() is None:
-                return {
-                    "artifact_indices": [],
-                    "artifact_timestamps": [],
-                    "artifact_rr": [],
-                    "total_artifacts": 0,
-                    "artifact_ratio": 0.0,
-                    "by_type": {},
-                    "indices_by_type": {},
-                    "method": method,
-                    "segment_stats": [],
-                    "corrected_rr": rr_list,
-                    "corrected_timestamps": timestamps_list,
-                    "original_rr": rr_list,
-                }
+                raise RuntimeError("NeuroKit2 is not available")
 
             import io
             import matplotlib
@@ -1178,8 +1243,7 @@ def cached_artifact_detection(
 
             nk = get_neurokit()
             rr_array = np.array(rr_list, dtype=float)
-            peak_indices = np.cumsum(rr_array).astype(int)
-            peak_indices = np.insert(peak_indices, 0, 0)
+            peak_indices = fixpeaks_input(rr_array)
 
             # TWO-PHASE APPROACH:
             # Phase 1: DETECTION with iterative=FALSE and show=TRUE
@@ -1288,9 +1352,12 @@ def cached_artifact_detection(
             "original_rr": rr_list,
             "diagnostic_bytes": diagnostic_bytes,
             "window_s": window_s,
+            "warning": detection_warning,
         }
-    except Exception:
+    except Exception as e:
         return {
+            # The caller must not treat this as a recording without artifacts
+            "error": f"{type(e).__name__}: {e}",
             "artifact_indices": [],
             "artifact_timestamps": [],
             "artifact_rr": [],
@@ -1388,6 +1455,7 @@ def run_segmented_artifact_detection_at_gaps(
     all_segment_stats = []  # Lipponen method's internal segment stats
     gap_segment_stats = []  # Per-gap-segment summary stats
     all_corrected_rr = list(rr_values)  # Start with original values
+    problems = {"error": None, "warning": None}
 
     for seg_idx, (seg_start, seg_end) in enumerate(segments):
         # Extract segment data
@@ -1403,6 +1471,9 @@ def run_segmented_artifact_detection_at_gaps(
             segment_beats=segment_beats,
             window_s=window_s,
         )
+
+        for kind in problems:
+            problems[kind] = problems[kind] or seg_result.get(kind)
 
         # Map indices back to original coordinates
         seg_artifact_indices = [
@@ -1478,6 +1549,7 @@ def run_segmented_artifact_detection_at_gaps(
         "gap_segments": segments,
         "segment_boundaries": sorted(gap_adjacent_indices),
         "independent_segment_analysis": True,  # Flag that this used true segment analysis
+        **problems,
     }
 
 
@@ -2951,6 +3023,12 @@ def render_rr_plot_fragment(participant_id: str):
                     save_nn_intervals,
                 )
 
+                if newer_inspector_marks(
+                    participant_id, data_dir_save, project_path_save
+                ):
+                    st.error(NEWER_MARKS_MESSAGE)
+                    st.stop()
+
                 # Check if we have per-section results from "all_validated" detection
                 sections_results = artifact_data_save.get("sections_results")
 
@@ -3679,6 +3757,10 @@ def render_rr_plot_fragment(participant_id: str):
                         f"artifact_exclusions_{participant_id}", set()
                     )
 
+                    if newer_inspector_marks(participant_id, data_dir, project_path):
+                        st.error(NEWER_MARKS_MESSAGE)
+                        st.stop()
+
                     if saved_state_is_current(
                         participant_id,
                         artifact_data_export,
@@ -3874,6 +3956,16 @@ def render_rr_plot_fragment(participant_id: str):
                         ),
                         full_timestamps,
                     )
+                    renew_outdated_sections(
+                        participant_id,
+                        section_beats,
+                        full_timestamps,
+                        full_rr.get("rr_values", []),
+                        manual_artifacts_export,
+                        artifact_exclusions_export,
+                        data_dir,
+                        project_path,
+                    )
 
                     # Raw RR for sections without NN intervals of their own; only
                     # used if no wider detection covers them (see its warnings)
@@ -3910,6 +4002,10 @@ def render_rr_plot_fragment(participant_id: str):
                             ),
                             section_beats=section_beats,
                             recording_timestamps=full_timestamps,
+                            # The zones on screen, also if not saved yet
+                            exclusion_zones=st.session_state.participant_events.get(
+                                participant_id, {}
+                            ).get("exclusion_zones"),
                         )
 
                     # Show warnings
@@ -4979,6 +5075,14 @@ def render_rr_plot_fragment(participant_id: str):
     manual_artifact_key = f"manual_artifacts_{participant_id}"
     manual_artifacts = st.session_state.get(manual_artifact_key, [])
 
+    problem = st.session_state.get(f"artifact_problem_{participant_id}")
+    if problem and problem[0] == "error":
+        st.error(
+            f"**Artifact detection failed**, nothing was changed or saved. {problem[1]}"
+        )
+    elif problem:
+        st.warning(f"**Artifact detection is incomplete:** {problem[1]}")
+
     # Artifact detection (threshold or Kubios method)
     if show_artifacts:
         # Check if we should use saved artifacts or run new detection
@@ -5418,8 +5522,18 @@ def render_rr_plot_fragment(participant_id: str):
                             global_indices = [i + sec_offset for i in local_indices]
                             all_indices_by_type[artifact_type].extend(global_indices)
 
+                    problems = {
+                        kind: "; ".join(
+                            f"{name}: {result[kind]}"
+                            for name, result in all_sections_results.items()
+                            if result.get(kind)
+                        )
+                        for kind in ("error", "warning")
+                    }
+
                     # Build merged artifact_result for display
                     artifact_result = {
+                        **problems,
                         "artifact_indices": sorted(set(all_artifact_indices)),
                         "artifact_timestamps": all_artifact_timestamps,
                         "artifact_rr": all_artifact_rr,
@@ -5694,6 +5808,17 @@ def render_rr_plot_fragment(participant_id: str):
                         st.info(
                             f"Diagnostic plots not available for method '{artifact_method}' (only Lipponen/Kubios methods)"
                         )
+
+            problem = artifact_result.get("error") or artifact_result.get("warning")
+            st.session_state[f"artifact_problem_{participant_id}"] = problem and (
+                "error" if artifact_result.get("error") else "warning",
+                problem,
+            )
+            if artifact_result.get("error"):
+                # Keep the previous artifacts, a failure is not "0 artifacts"
+                saved_artifact_data.pop("force_redetect", None)
+                st.session_state[detect_new_key] = False
+                st.rerun()
 
             # Clear the force_redetect flag
             if force_redetect and f"artifacts_{participant_id}" in st.session_state:
@@ -7976,7 +8101,12 @@ def main():
                 # This ensures saved artifacts appear on the plot immediately
                 artifacts_loaded_key = f"artifacts_loaded_{selected_participant}"
                 if artifacts_loaded_key not in st.session_state:
+                    from datetime import datetime
+
                     st.session_state[artifacts_loaded_key] = True  # Mark as loaded
+                    st.session_state[f"marks_loaded_at_{selected_participant}"] = (
+                        datetime.now().isoformat()
+                    )
 
                     from rrational.gui.persistence import (
                         load_artifact_corrections,
@@ -8566,6 +8696,30 @@ def main():
                                     f"artifacts_{selected_participant}"
                                 ] = restored
 
+                            # Marks set in the inspector up to v0.9.3 have no
+                            # plot_idx. Use those whose value fits the beat.
+                            misplaced = 0
+                            for mark in st.session_state.get(
+                                f"manual_artifacts_{selected_participant}", []
+                            ):
+                                if "plot_idx" in mark:
+                                    continue
+                                i, rr = mark.get("original_idx"), mark.get("rr_value")
+                                if (
+                                    isinstance(i, int)
+                                    and 0 <= i < len(rr_values)
+                                    and rr is not None
+                                    and abs(rr_values[i] - rr) < 1
+                                ):
+                                    mark["plot_idx"] = i
+                                else:
+                                    misplaced += 1
+                            if misplaced:
+                                st.warning(
+                                    f"{misplaced} mark(s) from the inspector do not "
+                                    "fit this recording and are not applied. Please "
+                                    "check the plot and mark these beats again."
+                                )
                         if unusable := st.session_state.get(
                             f"unusable_records_{selected_participant}"
                         ):

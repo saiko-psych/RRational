@@ -13,11 +13,11 @@ Edit / Delete buttons) that auto-persists to ``{pid}_exclusions.yml``.
 
 from __future__ import annotations
 
+import html
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-import numpy as np
 from qtpy.QtCore import Qt  # noqa: F401 — used inline for setTextFormat(Qt.RichText)
 from qtpy.QtWidgets import (
     QCheckBox,
@@ -432,10 +432,12 @@ class PreprocessingPanel(QWidget):
     def _try_restore_artifacts(self, data: "InspectorData") -> None:
         """Look for {pid}_artifacts.yml for the active dataset; if found,
         restore the result + plot overlay + status."""
-        from rrational.gui.persistence import load_artifact_corrections
+        from rrational.inspector.artifact_store import load_marks
         from rrational.inspector.preprocessing import (
             PreprocessingResult,
             _grade_for_rate,
+            unchecked_beats,
+            unchecked_note,
         )
 
         active_idx = self._main_window._active_idx
@@ -447,11 +449,17 @@ class PreprocessingPanel(QWidget):
         proj = getattr(self._main_window, "_project", None)
         project_path = proj.project_path if proj is not None else None
         try:
-            entry = load_artifact_corrections(
-                pid, project_path=project_path, section_key="_full"
-            )
+            entry = load_marks(ds, project_path)
         except Exception:
             entry = None
+        # Later changes are compared with these marks
+        ds.shared_marks = set((entry or {}).get("shared") or ())
+        if lost := (entry or {}).get("lost"):
+            self._main_window.statusBar().showMessage(
+                f"{lost} mark(s) of the previous export are not in this file any "
+                "more. Please set them again",
+                10000,
+            )
         if entry is None:
             return
 
@@ -481,9 +489,15 @@ class PreprocessingPanel(QWidget):
         # data.v carries NaN gap-markers between sections, so len(data.v)
         # inflates the denominator and reports an artificially low artifact
         # rate (and a falsely optimistic quality grade) on gapped recordings.
-        n_finite = int(_np.isfinite(data.v).sum())
-        rate = (len(indices_arr) / n_finite) if n_finite > 0 else 0.0
+        # Beats that detection leaves out do not count either.
+        n_checked = int(_np.isfinite(data.v).sum()) - len(
+            unchecked_beats(data.v, data.t)
+        )
+        rate = (len(indices_arr) / n_checked) if n_checked > 0 else 0.0
         grade, msg = _grade_for_rate(rate)
+        if n_checked <= 0:
+            grade, msg = "unknown", "Too short for artifact detection."
+        msg += unchecked_note(data.v, data.t)
         by_type = dict(entry.get("indices_by_type") or {})
         restored = PreprocessingResult(
             indices=indices_arr,
@@ -668,7 +682,12 @@ class PreprocessingPanel(QWidget):
         data = self._main_window._data
         if data is None or len(data.v) == 0:
             return
-        result = detect_artifacts(data.v)
+        result = detect_artifacts(data.v, data.t)
+        if result.error:
+            # Keep the previous state, a failure is not "0 artifacts"
+            self._summary.setText(f"<b>{html.escape(result.recommendation)}</b>")
+            self._main_window.statusBar().showMessage(result.recommendation, 8000)
+            return
         self._last_result = result
 
         # Push markers to the plot, then update summary text.
@@ -730,49 +749,26 @@ class PreprocessingPanel(QWidget):
         already had on the plot — re-running Detect doesn't wipe
         hand-edits.
         """
-        from rrational.gui.persistence import save_artifact_corrections
+        from rrational.inspector.artifact_store import save_marks
 
         active_idx = self._main_window._active_idx
         if active_idx is None or active_idx >= len(self._main_window._datasets):
             return
         ds = self._main_window._datasets[active_idx]
-        pid = Path(ds.name).stem
         proj = getattr(self._main_window, "_project", None)
-        project_path = proj.project_path if proj is not None else None
-
-        # PreprocessingResult.by_type is {label: count}; the streamlit
-        # schema wants {label: [indices]}. We don't have per-index type
-        # info — pass the (count-typed) data through as best-effort
-        # provenance. Streamlit reads only the algorithm_artifact_indices
-        # for actual analysis, so this is information-preserving.
-        indices_by_type = {k: [] for k in (result.by_type or {}).keys()}
-
         plot = self._main_window._browse_tab._plot
-        added = plot.manual_added_indices()
-        removed = plot.manual_removed_indices()
-        manual_artifacts = []
-        for i in sorted(added):
-            if 0 <= i < len(data.v):
-                rr_val = float(data.v[i]) if np.isfinite(data.v[i]) else None
-                ts_val = float(data.t[i]) if np.isfinite(data.t[i]) else None
-                manual_artifacts.append(
-                    {
-                        "original_idx": int(i),
-                        "rr_value": rr_val,
-                        "timestamp": ts_val,
-                    }
-                )
         try:
-            save_artifact_corrections(
-                participant_id=pid,
-                manual_artifacts=manual_artifacts,
-                artifact_exclusions=[int(i) for i in sorted(removed)],
-                algorithm_artifacts=[int(i) for i in result.indices],
-                algorithm_method="lipponen2019",
-                indices_by_type=indices_by_type,
-                section_key="_full",
-                project_path=project_path,
+            note = save_marks(
+                ds,
+                proj.project_path if proj is not None else None,
+                detected=result.indices,
+                method="lipponen2019",
+                by_type=result.by_type,
+                added=plot.manual_added_indices(),
+                removed=plot.manual_removed_indices(),
             )
+            if note:
+                self._main_window.statusBar().showMessage(note, 10000)
         except Exception:  # pragma: no cover - autosave must not crash detect
             pass
 
@@ -814,7 +810,9 @@ class PreprocessingPanel(QWidget):
             )
 
         try:
-            result = detect_artifacts(data.v)
+            result = detect_artifacts(data.v, data.t)
+            if result.error:
+                raise RuntimeError(result.error)
         except Exception:
             # Batch must never crash on one bad recording — surface as a
             # "?" grade row so the user can still see the others.
@@ -828,7 +826,8 @@ class PreprocessingPanel(QWidget):
             )
 
         rate = float(result.rate)
-        letter = _grade_letter_for_rate(rate)
+        # Nothing checked (only short segments) is not a clean recording
+        letter = "?" if result.grade == "unknown" else _grade_letter_for_rate(rate)
 
         # Persist the artifact correction so a subsequent single-dataset
         # open auto-restores the same state via _try_restore_artifacts.
@@ -881,37 +880,18 @@ class PreprocessingPanel(QWidget):
         ``ds`` keeps its hand edits because save_artifact_corrections
         rewrites the whole document — see note below).
         """
-        from rrational.gui.persistence import (
-            load_artifact_corrections,
-            save_artifact_corrections,
-        )
+        from rrational.inspector.artifact_store import save_marks
 
-        pid = Path(ds.name).stem
         proj = getattr(self._main_window, "_project", None)
         project_path = proj.project_path if proj is not None else None
 
-        # Preserve any existing manual / excluded marks for this pid by
-        # reading them back BEFORE overwriting the algorithm set.
-        prior = None
-        try:
-            prior = load_artifact_corrections(
-                pid, project_path=project_path, section_key="_full"
-            )
-        except Exception:
-            prior = None
-        manual_artifacts = (prior or {}).get("manual_artifacts") or []
-        artifact_exclusions = list((prior or {}).get("excluded_artifact_indices") or [])
-
-        indices_by_type = {k: [] for k in (result.by_type or {}).keys()}
-        save_artifact_corrections(
-            participant_id=pid,
-            manual_artifacts=manual_artifacts,
-            artifact_exclusions=[int(i) for i in artifact_exclusions],
-            algorithm_artifacts=[int(i) for i in result.indices],
-            algorithm_method="lipponen2019",
-            indices_by_type=indices_by_type,
-            section_key="_full",
-            project_path=project_path,
+        # Without ``added`` and ``removed`` the saved marks stay as they are
+        save_marks(
+            ds,
+            project_path,
+            detected=result.indices,
+            method="lipponen2019",
+            by_type=result.by_type,
         )
 
     def _export_dataset_silent(self, ds, result) -> str | None:
@@ -944,16 +924,10 @@ class PreprocessingPanel(QWidget):
         out_path = out_dir / f"{pid}.rrational"
         try:
             # Batch runs keep the marks saved earlier for this recording
-            from rrational.gui.persistence import load_artifact_corrections
+            from rrational.inspector.artifact_store import load_marks
 
-            saved = (
-                load_artifact_corrections(
-                    pid,
-                    project_path=proj.project_path if proj is not None else None,
-                    section_key="_full",
-                )
-                or {}
-            )
+            project_path = proj.project_path if proj is not None else None
+            saved = load_marks(ds, project_path) or {}
             export_inspector_to_rrational(
                 ds.data,
                 out_path,
@@ -968,6 +942,7 @@ class PreprocessingPanel(QWidget):
                 manual_removed={
                     int(i) for i in saved.get("excluded_artifact_indices") or []
                 },
+                exclusions=load_exclusion_zones(pid, project_path=project_path),
             )
         except Exception:
             return None
@@ -1017,7 +992,8 @@ class PreprocessingPanel(QWidget):
         final = (
             {int(i) for i in self._last_result.indices} | plot.manual_added_indices()
         ) - plot.manual_removed_indices()
-        return correct_beats(self._main_window._data.v, final)
+        data = self._main_window._data
+        return correct_beats(data.v, final, data.t)
 
     def _on_toggle_use_corrected(self, checked: bool) -> None:
         if self._last_result is None or self._last_result.corrected_v is None:
@@ -1155,7 +1131,7 @@ class PreprocessingPanel(QWidget):
         :meth:`_autosave_artifacts` schema so the Streamlit app reads back
         a consistent v1.3 file regardless of which app produced it.
         """
-        from rrational.gui.persistence import save_artifact_corrections
+        from rrational.inspector.artifact_store import save_marks
 
         marks = self._main_window._browse_tab._plot.manual_added_indices()
         if self._last_result is not None and self._last_result.corrected_v is not None:
@@ -1175,51 +1151,22 @@ class PreprocessingPanel(QWidget):
         ):
             return
         ds = self._main_window._datasets[active_idx]
-        pid = Path(ds.name).stem
         proj = getattr(self._main_window, "_project", None)
-        project_path = proj.project_path if proj is not None else None
-
         plot = self._main_window._browse_tab._plot
-        added = plot.manual_added_indices()
-        removed = plot.manual_removed_indices()
-
-        # Streamlit expects manual_artifacts entries to be dicts with at
-        # least original_idx, rr_value, timestamp. We synthesise these
-        # from the inspector's (t, v) cache.
-        manual_artifacts = []
-        for i in sorted(added):
-            if 0 <= i < len(data.v):
-                rr_val = float(data.v[i]) if np.isfinite(data.v[i]) else None
-                ts_val = float(data.t[i]) if np.isfinite(data.t[i]) else None
-                manual_artifacts.append(
-                    {
-                        "original_idx": int(i),
-                        "rr_value": rr_val,
-                        "timestamp": ts_val,
-                    }
-                )
-
-        algo_indices = (
-            [int(i) for i in self._last_result.indices]
-            if self._last_result is not None
-            else []
-        )
-        indices_by_type = (
-            {k: [] for k in (self._last_result.by_type or {}).keys()}
-            if self._last_result is not None
-            else {}
-        )
+        result = self._last_result
+        detected = result.indices if result is not None else ()
         try:
-            save_artifact_corrections(
-                participant_id=pid,
-                manual_artifacts=manual_artifacts,
-                artifact_exclusions=[int(i) for i in sorted(removed)],
-                algorithm_artifacts=algo_indices,
-                algorithm_method="lipponen2019" if algo_indices else None,
-                indices_by_type=indices_by_type,
-                section_key="_full",
-                project_path=project_path,
+            note = save_marks(
+                ds,
+                proj.project_path if proj is not None else None,
+                detected=detected,
+                method="lipponen2019" if len(detected) else None,
+                by_type=result.by_type if result is not None else None,
+                added=plot.manual_added_indices(),
+                removed=plot.manual_removed_indices(),
             )
+            if note:
+                self._main_window.statusBar().showMessage(note, 10000)
         except Exception:  # pragma: no cover - autosave must not crash UI
             pass
 
@@ -1283,6 +1230,7 @@ class PreprocessingPanel(QWidget):
                 source_path=active_ds.path,
                 manual_added=manual_added,
                 manual_removed=manual_removed,
+                exclusions=list(plot._exclusion_zones),
             )
         except Exception as e:
             QMessageBox.critical(

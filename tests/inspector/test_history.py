@@ -57,7 +57,7 @@ def test_detect_artifacts_action_renders_neurokit_call_for_nk2_method():
     # binds ``cleaned`` so downstream recipe snippets keep their contract.
     a = DetectArtifacts(method="lipponen2019", pid="S01")
     code = a.to_python()
-    assert "detect_artifacts_fixpeaks" in code
+    assert "detect_artifacts(" in code
     assert "clean_rr_intervals" not in code
     assert "cleaned =" in code
     assert "lipponen2019" in code
@@ -165,7 +165,7 @@ def test_to_script_produces_valid_python_for_mixed_actions():
     assert "/tmp/proj" in src
     assert "/tmp/x.csv" in src
     # Round 31 — lipponen2019 renders the NeuroKit2 detection call.
-    assert "detect_artifacts_fixpeaks" in src
+    assert "detect_artifacts(" in src
     assert "/tmp/S01.rrational" in src
 
 

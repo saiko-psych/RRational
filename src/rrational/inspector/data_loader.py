@@ -66,6 +66,15 @@ class InspectorData:
     sections: list[SectionMeta] = field(default_factory=list)
     events: list[EventMeta] = field(default_factory=list)
 
+    # For each sample the beat of the original recording, -1 at gap markers and
+    # where a .rrational file does not say it. None for raw recordings, whose
+    # samples are the beats.
+    beat_index: np.ndarray | None = None
+
+    # Exclusion zones that a .rrational file was exported with. Their beats are
+    # not in the data any more.
+    applied_zones: list = field(default_factory=list)
+
     # BIDS-prep metadata (all optional — older .rrational v2 files
     # without these fields load fine).
     experimenter: str = ""
@@ -223,6 +232,9 @@ class Dataset:
     # the plot shows and what the .rrational export writes.
     corrected_v: "np.ndarray | None" = None
     use_corrected: bool = False
+    # Marked positions that are stored in the artifact file of the Streamlit app
+    # (see artifact_store); only for .rrational files.
+    shared_marks: set = field(default_factory=set)
 
     @classmethod
     def from_path(cls, path: Path) -> "Dataset":
@@ -260,6 +272,45 @@ class Dataset:
         return cls(name=path.name, data=data, path=path)
 
 
+def _recording_beats(section) -> np.ndarray:
+    """Recording beat of each NN row of an exported section, -1 if unknown."""
+    unknown = np.full(len(section.nn_intervals.data), -1)
+    if section.validation.end_event is None:
+        return unknown
+    first = section.validation.start_event.beat_idx
+    last = section.validation.end_event.beat_idx
+    if not 0 <= first < last:  # exports up to v0.9.3 hold 0 for both
+        return unknown
+    beats = np.arange(first, last + 1)
+    for z in section.exclusion_zones:
+        beats = beats[(beats < z.start_beat_idx) | (beats > z.end_beat_idx)]
+    return beats if len(beats) == len(unknown) else unknown
+
+
+def _applied_zones(sections) -> list:
+    """Exclusion zones of an exported file, once each."""
+    import calendar
+
+    from rrational.inspector.exclusion_persistence import ExclusionZone
+
+    def epoch(iso):
+        t = datetime.fromisoformat(iso)
+        # Naive means UTC, as for the section times
+        return t.timestamp() if t.tzinfo else float(calendar.timegm(t.timetuple()))
+
+    zones = {}
+    for section in sections:
+        for z in section.exclusion_zones:
+            zones[z.start_timestamp, z.end_timestamp] = ExclusionZone(
+                start_t=epoch(z.start_timestamp),
+                end_t=epoch(z.end_timestamp),
+                reason=z.reason,
+                start_beat_idx=z.start_beat_idx,
+                end_beat_idx=z.end_beat_idx,
+            )
+    return list(zones.values())
+
+
 def load_inspector_data(filepath: Path) -> InspectorData:
     """Read a .rrational v2 file and return a flat ``InspectorData``.
 
@@ -286,7 +337,7 @@ def load_inspector_data(filepath: Path) -> InspectorData:
     # ------------------------------------------------------------------
     # Pass 1: build per-section arrays + collect events
     # ------------------------------------------------------------------
-    section_chunks: list[tuple[SectionMeta, np.ndarray, np.ndarray]] = []
+    section_chunks: list[tuple[SectionMeta, np.ndarray, np.ndarray, np.ndarray]] = []
     raw_events: list[EventMeta] = []
 
     for sec_name, sec in data.sections.items():
@@ -321,7 +372,7 @@ def load_inspector_data(filepath: Path) -> InspectorData:
             t_end=float(t_section[-1]),
             beat_count=len(rr_ms),
         )
-        section_chunks.append((meta, t_section, rr_ms))
+        section_chunks.append((meta, t_section, rr_ms, _recording_beats(sec)))
 
         # Section-boundary events. Same boundary often appears as both
         # an end_event of one section and the start_event of the next;
@@ -359,10 +410,11 @@ def load_inspector_data(filepath: Path) -> InspectorData:
 
     t_parts: list[np.ndarray] = []
     v_parts: list[np.ndarray] = []
+    beat_parts: list[np.ndarray] = []
     last_end: float | None = None
     GAP_THRESHOLD_S = 1.0  # touching = no gap; 1 s+ gap = insert NaN break
 
-    for meta, t_sec, v_sec in section_chunks:
+    for _meta, t_sec, v_sec, beats in section_chunks:
         if last_end is not None and (t_sec[0] - last_end) > GAP_THRESHOLD_S:
             # Insert a single NaN sample at the midpoint so the line
             # breaks. Midpoint keeps the x-axis monotonic and gives a
@@ -370,8 +422,10 @@ def load_inspector_data(filepath: Path) -> InspectorData:
             gap_t = (last_end + t_sec[0]) / 2.0
             t_parts.append(np.array([gap_t]))
             v_parts.append(np.array([_GAP_VALUE]))
+            beat_parts.append(np.array([-1]))
         t_parts.append(t_sec)
         v_parts.append(v_sec)
+        beat_parts.append(beats)
         last_end = float(t_sec[-1])
 
     t_full = np.concatenate(t_parts)
@@ -396,12 +450,42 @@ def load_inspector_data(filepath: Path) -> InspectorData:
         v=v_full,
         sections=sections_meta,
         events=events,
+        beat_index=np.concatenate(beat_parts),
+        applied_zones=_applied_zones(data.sections.values()),
     )
 
 
 # ----------------------------------------------------------------------
 # Raw RR formats (Polar / Empatica / Kubios / Elite HRV / plain text)
 # ----------------------------------------------------------------------
+def beat_times(intervals, anchor: float = 0.0) -> np.ndarray:
+    """Time of each beat in seconds, see ``load_raw_rr`` for the sources.
+
+    ``anchor`` is the start time for recordings without a device clock.
+    """
+    if any(iv.timestamp is not None for iv in intervals):
+        # Use real wall-clock timestamps where available; fill any
+        # straggler with the previous timestamp + rr_ms.
+        ts: list[float] = []
+        last: float | None = None
+        for iv in intervals:
+            if iv.timestamp is not None:
+                last = iv.timestamp.timestamp()
+            elif last is not None:
+                last = last + iv.rr_ms / 1000.0
+            else:
+                last = 0.0  # no timestamp yet
+            ts.append(last)
+        return np.array(ts, dtype=np.float64)
+    if intervals and intervals[0].elapsed_ms is not None:
+        offsets = np.array([iv.elapsed_ms or 0 for iv in intervals], dtype=np.float64)
+        return anchor + offsets / 1000.0
+    # Cumulative sum of RR (each beat occurs ``rr_ms`` after the previous
+    # one). Offset by zero so t[0] == anchor.
+    rr_ms = np.array([iv.rr_ms for iv in intervals], dtype=np.float64)
+    return anchor + np.concatenate([[0.0], np.cumsum(rr_ms[:-1])]) / 1000.0
+
+
 def load_raw_rr(filepath: Path) -> InspectorData:
     """Load a raw RR file into ``InspectorData`` (one synthetic section).
 
@@ -433,45 +517,11 @@ def load_raw_rr(filepath: Path) -> InspectorData:
             t=np.array([], dtype=np.float64), v=np.array([], dtype=np.float64)
         )
 
-    # Build timestamps. If any beat carries a real ``timestamp``, we
-    # use that throughout (and trust the source); otherwise fall back to
-    # file mtime + elapsed_ms (or cumulative RR if elapsed missing).
-    has_real_timestamps = any(iv.timestamp is not None for iv in intervals)
-
     rr_ms = np.array([iv.rr_ms for iv in intervals], dtype=np.float64)
-
-    if has_real_timestamps:
-        # Use real wall-clock timestamps where available; fill any
-        # straggler with the previous timestamp + rr_ms.
-        ts: list[float] = []
-        last: float | None = None
-        for iv in intervals:
-            if iv.timestamp is not None:
-                last = iv.timestamp.timestamp()
-            elif last is not None:
-                last = last + iv.rr_ms / 1000.0
-            else:
-                # Shouldn't happen if has_real_timestamps was True, but
-                # be defensive.
-                last = 0.0
-            ts.append(last)
-        t = np.array(ts, dtype=np.float64)
-    else:
-        # Anchor at file mtime so the X-axis shows a plausible date —
-        # users don't usually care about absolute time when there's no
-        # device clock, but a DateAxis-friendly start beats "1970".
-        anchor = filepath.stat().st_mtime
-        if intervals[0].elapsed_ms is not None:
-            # Use the provided elapsed_ms offsets
-            offsets = np.array(
-                [iv.elapsed_ms or 0 for iv in intervals], dtype=np.float64
-            )
-            t = anchor + offsets / 1000.0
-        else:
-            # Cumulative sum of RR (each beat occurs ``rr_ms`` after the
-            # previous one). Offset by zero so t[0] == anchor.
-            cum = np.concatenate([[0.0], np.cumsum(rr_ms[:-1])])
-            t = anchor + cum / 1000.0
+    # Anchor at file mtime so the X-axis shows a plausible date — users don't
+    # usually care about absolute time when there's no device clock, but a
+    # DateAxis-friendly start beats "1970".
+    t = beat_times(intervals, anchor=filepath.stat().st_mtime)
 
     section = SectionMeta(
         name="recording",

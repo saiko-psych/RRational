@@ -285,3 +285,131 @@ def test_export_clicked_in_test_mode_writes_real_file(
     # The CSV has at least one section (empatica generic_rr parser
     # creates a single-section dataset)
     assert len(loaded.sections) >= 1
+
+
+def test_correction_stops_at_gaps():
+    """Beats next to a gap are corrected with values from their own side."""
+    from rrational.inspector.preprocessing import correct_beats
+
+    before, after = [900.0, 900.0, 1500.0], [500.0, 510.0]
+    marker = np.array([*before, np.nan, *after])
+    fixed = correct_beats(marker, [2])
+    assert fixed[2] == 900.0  # was 700, the mean of both sides
+    assert np.isnan(fixed[3])
+
+    # Gap without a marker: only the timestamps show it
+    joined = np.array(before + after)
+    t = np.array([0.0, 0.9, 2.4, 60.0, 60.5])
+    assert correct_beats(joined, [2], t)[2] == 900.0
+    # A normal pause between beats is no gap
+    assert correct_beats(joined, [2], np.arange(5.0))[2] == 700.0
+    # Overlapping sections follow each other with a jump back in time
+    t = np.array([100.0, 100.9, 102.4, 30.0, 30.5])
+    assert correct_beats(joined, [2], t)[2] == 900.0
+
+
+def test_detection_does_not_correct_across_a_gap():
+    from rrational.inspector.preprocessing import detect_artifacts
+
+    rng = np.random.default_rng(3)
+    v = np.concatenate(
+        [900 + 10 * rng.standard_normal(100), [np.nan], 500 + rng.standard_normal(100)]
+    )
+    v[99] = 1600.0
+    result = detect_artifacts(v)
+    assert 99 in result.indices
+    assert result.corrected_v[99] > 850
+
+
+def _two_levels():
+    """Rest and exercise around a gap. Artifacts at 50 and 160."""
+    rng = np.random.default_rng(3)
+    v = np.concatenate(
+        [900 + 40 * rng.standard_normal(100), 450 + 4 * rng.standard_normal(100)]
+    )
+    v[50] = 1700.0
+    v[160] = 520.0
+    t = np.cumsum(v) / 1000
+    t[100:] += 60
+    return v, t
+
+
+def test_each_side_of_a_gap_is_detected_on_its_own():
+    """The result must not depend on what lies on the other side of a gap."""
+    from rrational.inspector.preprocessing import detect_artifacts
+
+    v, t = _two_levels()
+    left, right = detect_artifacts(v[:100]), detect_artifacts(v[100:])
+    expected = [*left.indices, *(right.indices + 100)]
+    assert {50, 160} <= set(expected)
+    # Neither beat next to the gap is an artifact
+    assert not {99, 100} & set(expected)
+
+    result = detect_artifacts(v, t)
+    assert result.indices.tolist() == expected
+    assert result.total == left.total + right.total
+    assert result.rate == pytest.approx(result.total / 200)
+    assert result.by_type == {
+        k: left.by_type[k] + right.by_type[k] for k in left.by_type
+    }
+
+    # The same with a NaN marker instead of the timestamps
+    marked = detect_artifacts(np.insert(v, 100, np.nan))
+    assert marked.indices.tolist() == [i + (i >= 100) for i in expected]
+
+    # Without a gap it is one segment
+    assert detect_artifacts(v).indices.tolist() != expected
+
+
+def test_short_segments_are_reported_as_unchecked():
+    from rrational.inspector.preprocessing import detect_artifacts, unchecked_beats
+
+    v, _ = _two_levels()
+    short = np.concatenate([v[:100], [np.nan], v[100:109]])
+    result = detect_artifacts(short)
+    assert unchecked_beats(short).tolist() == list(range(101, 110))
+    assert result.rate == pytest.approx(result.total / 100)
+    assert "9 beat(s) not checked" in result.recommendation
+    assert result.indices.max() < 100
+
+    # Only short pieces: nothing is known about the quality
+    pieces = np.concatenate([v[:9], [np.nan], v[9:18]])
+    result = detect_artifacts(pieces)
+    assert result.grade == "unknown"
+    assert result.total == 0
+
+
+def test_failure_in_one_segment_is_reported(monkeypatch):
+    import rrational.cleaning.quality as quality
+    from rrational.inspector.preprocessing import detect_artifacts
+
+    real = quality.detect_artifacts_fixpeaks
+
+    def fails_after_the_gap(rr_values, **kwargs):
+        if rr_values[0] < 600:
+            return {**real([800] * 5), "error": "ValueError: broken"}
+        return real(rr_values, **kwargs)
+
+    monkeypatch.setattr(quality, "detect_artifacts_fixpeaks", fails_after_the_gap)
+    v, t = _two_levels()
+    result = detect_artifacts(v, t)
+    assert result.error == "ValueError: broken"
+    assert result.corrected_v is None
+
+
+@pytest.mark.parametrize("beat", [98, 99, 100, 101, 198, 199])
+@pytest.mark.parametrize("factor", [0.6, 1.6])
+def test_artifacts_next_to_a_gap_are_found(beat, factor):
+    """NeuroKit2 alone never checks the last two beats of its input."""
+    from rrational.inspector.preprocessing import detect_artifacts
+
+    v, t = _two_levels()
+    v[[50, 160]] = v[[49, 159]]
+    clean = detect_artifacts(v, t)
+    v[beat] *= factor
+    result = detect_artifacts(v, t)
+    assert beat in result.indices
+    # The mirrored beats are not reported, neither as position nor as count
+    assert result.indices.max() < 200
+    assert sum(result.by_type.values()) == result.total == len(result.indices)
+    assert result.total <= clean.total + 2

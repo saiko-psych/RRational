@@ -201,6 +201,22 @@ def detect_time_gaps(
         return empty
 
 
+def fixpeaks_input(rr_values, following=()) -> np.ndarray:
+    """Peak positions (ms) for NeuroKit2's ``signal_fixpeaks``.
+
+    NeuroKit2 never checks the last two intervals of its input: its loop runs
+    ``while i < rr.size - 2``. So two intervals are added at the end, the ones
+    in ``following`` (the next beats of the same recording) or else mirrored
+    ones. ``fixpeaks_to_rr_indices`` drops them from the result again.
+    """
+    rr = np.asarray(rr_values, dtype=float)
+    after = np.asarray(following, dtype=float)[:2]
+    rr = np.pad(np.concatenate([rr, after]), (0, 2 - len(after)), mode="reflect")
+    # int64: the platform default is 32 bit on some Windows builds and wraps
+    # for recordings longer than about 25 days
+    return np.insert(np.cumsum(rr).astype(np.int64), 0, 0)
+
+
 def fixpeaks_to_rr_indices(indices, n_rr: int) -> list[int]:
     """Map NeuroKit2 ``signal_fixpeaks`` artifact indices to RR indices.
 
@@ -266,6 +282,8 @@ def detect_artifacts_fixpeaks(rr_values: list[int], sampling_rate: int = 1000) -
               happen to interpolate to themselves.
             - corrected_rr: list of in-place interpolated RR values
             - correction_applied: bool
+            - error: why the detection failed, or None. Without this, a failure
+              would look like a recording without artifacts.
     """
     nk, available = _get_neurokit()
     empty = {
@@ -275,19 +293,17 @@ def detect_artifacts_fixpeaks(rr_values: list[int], sampling_rate: int = 1000) -
         "artifact_indices": [],
         "corrected_rr": rr_values,
         "correction_applied": False,
+        "error": None,
     }
 
-    if not available or len(rr_values) < 10:
+    if len(rr_values) < 10:
         return empty
+    if not available:
+        return {**empty, "error": "NeuroKit2 is not available"}
 
     try:
         rr_array = np.array(rr_values, dtype=float)
-        # Round 28 — astype(int) defaults to the platform native int
-        # (32-bit on Windows builds), which silently wraps to negative
-        # for any cumulative ms total > 2^31 (~25 days). Explicit int64
-        # so 24h+ Holter recordings keep monotonic peak indices.
-        peak_indices = np.cumsum(rr_array).astype(np.int64)
-        peak_indices = np.insert(peak_indices, 0, 0)
+        peak_indices = fixpeaks_input(rr_array)
 
         # Detection: iterative=False finds ALL artifacts
         info, _ = nk.signal_fixpeaks(
@@ -318,8 +334,9 @@ def detect_artifacts_fixpeaks(rr_values: list[int], sampling_rate: int = 1000) -
                 indices = indices.tolist()
             elif not isinstance(indices, list):
                 indices = []
-            artifacts[key] = len(indices)
-            artifact_indices.update(fixpeaks_to_rr_indices(indices, len(rr_values)))
+            in_data = fixpeaks_to_rr_indices(indices, len(rr_values))
+            artifacts[key] = len(in_data)
+            artifact_indices.update(in_data)
 
         total_artifacts = sum(artifacts.values())
         artifact_ratio = total_artifacts / len(rr_values) if rr_values else 0
@@ -334,9 +351,55 @@ def detect_artifacts_fixpeaks(rr_values: list[int], sampling_rate: int = 1000) -
             "artifact_indices": sorted(artifact_indices),
             "corrected_rr": corrected_rr,
             "correction_applied": total_artifacts > 0,
+            "error": None,
         }
-    except Exception:
-        return empty
+    except Exception as e:
+        return {**empty, "error": f"{type(e).__name__}: {e}"}
+
+
+def to_naive_utc(t):
+    """Common frame for comparing timestamps: UTC without tzinfo.
+
+    Aware datetimes are converted to UTC, naive ones are assumed to be UTC
+    already. Applied to both sides of a comparison, so a UTC beat and a zone
+    given in local time do not shift by the UTC offset.
+    """
+    from datetime import timezone
+
+    if getattr(t, "tzinfo", None) is not None:
+        return t.astimezone(timezone.utc).replace(tzinfo=None)
+    return t
+
+
+def _parse_zones(exclusion_zones) -> list[tuple]:
+    import pandas as pd
+
+    parsed = []
+    for zone in exclusion_zones or ():
+        try:
+            start, end = zone.get("start"), zone.get("end")
+            if isinstance(start, str):
+                start = pd.to_datetime(start)
+            if isinstance(end, str):
+                end = pd.to_datetime(end)
+            if start and end:
+                parsed.append((to_naive_utc(start), to_naive_utc(end)))
+        except Exception:
+            continue
+    return parsed
+
+
+def beats_in_zones(timestamps, exclusion_zones) -> list[bool]:
+    """For each timestamp: does it lie in one of the zones (borders included)?
+
+    Zones are dicts with 'start' and 'end' (datetime or ISO string). Beats
+    without a timestamp are never excluded.
+    """
+    zones = _parse_zones(exclusion_zones)
+    return [
+        ts is not None and any(start <= t <= end for start, end in zones)
+        for ts, t in ((ts, to_naive_utc(ts)) for ts in timestamps)
+    ]
 
 
 def filter_exclusion_zones(
@@ -351,93 +414,15 @@ def filter_exclusion_zones(
     Returns:
         (filtered_rr_intervals, stats_dict).
     """
-    import pandas as pd
-
-    if not exclusion_zones or not rr_intervals:
-        n = len(rr_intervals) if rr_intervals else 0
-        return rr_intervals, {
-            "n_original": n,
-            "n_excluded": 0,
-            "n_remaining": n,
-            "excluded_duration_ms": 0,
-            "zones_applied": 0,
-        }
-
-    parsed_zones = []
-    for zone in exclusion_zones:
-        try:
-            start, end = zone.get("start"), zone.get("end")
-            if isinstance(start, str):
-                start = pd.to_datetime(start)
-            if isinstance(end, str):
-                end = pd.to_datetime(end)
-            if start and end:
-                parsed_zones.append((start, end))
-        except Exception:
-            continue
-
-    if not parsed_zones:
-        return rr_intervals, {
-            "n_original": len(rr_intervals),
-            "n_excluded": 0,
-            "n_remaining": len(rr_intervals),
-            "excluded_duration_ms": 0,
-            "zones_applied": 0,
-        }
-
-    filtered = []
-    excluded_duration_ms = 0
-    n_excluded = 0
-
-    # Round 30 — tz handling needs to be SYMMETRIC. The earlier code
-    # stripped tzinfo on both sides without converting to a common
-    # frame first, so a UTC beat compared against a local-tz zone
-    # silently shifted by the UTC offset (and across DST in the worst
-    # case). We adopt ONE convention: aware datetimes are converted to
-    # UTC and made naive; naive datetimes are ASSUMED to already be UTC
-    # (consistent with the calendar.timegm treatment elsewhere in this
-    # module). Both sides then share the naive-UTC frame. A genuinely
-    # naive-LOCAL input cannot be corrected without its tz, which is a
-    # data-provenance problem upstream, not something this comparison
-    # can recover.
-    from datetime import timezone as _tz
-
-    def _to_naive_utc(t):
-        if t is None:
-            return None
-        if hasattr(t, "tzinfo") and t.tzinfo is not None:
-            return t.astimezone(_tz.utc).replace(tzinfo=None)
-        return t  # assumed already UTC
-
-    normalized_zones = [
-        (_to_naive_utc(zs), _to_naive_utc(ze)) for zs, ze in parsed_zones
-    ]
-
-    for rr in rr_intervals:
-        ts = rr.timestamp
-        if ts is None:
-            filtered.append(rr)
-            continue
-
-        ts_naive_utc = _to_naive_utc(ts)
-
-        is_excluded = False
-        for zone_start, zone_end in normalized_zones:
-            if zone_start is None or zone_end is None:
-                continue
-            if zone_start <= ts_naive_utc <= zone_end:
-                is_excluded = True
-                excluded_duration_ms += rr.rr_ms
-                n_excluded += 1
-                break
-
-        if not is_excluded:
-            filtered.append(rr)
-
+    rr_intervals = rr_intervals or []
+    excluded = beats_in_zones([rr.timestamp for rr in rr_intervals], exclusion_zones)
+    filtered = [rr for rr, out in zip(rr_intervals, excluded) if not out]
     return filtered, {
         "n_original": len(rr_intervals),
-        "n_excluded": n_excluded,
+        "n_excluded": sum(excluded),
         "n_remaining": len(filtered),
-        "excluded_duration_ms": excluded_duration_ms,
-        "zones_applied": len(parsed_zones),
+        "excluded_duration_ms": sum(
+            rr.rr_ms for rr, out in zip(rr_intervals, excluded) if out
+        ),
+        "zones_applied": len(_parse_zones(exclusion_zones)) if rr_intervals else 0,
     }

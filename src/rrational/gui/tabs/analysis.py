@@ -30,6 +30,7 @@ from rrational.gui.help_text import ANALYSIS_HELP  # noqa: E402
 from rrational.gui.rrational_export import (  # noqa: E402
     find_rrational_files,
     load_rrational,
+    has_unapplied_exclusions,
     load_rrational_v2,
     get_rrational_version,
     RRATIONAL_VERSION_V2,
@@ -1021,6 +1022,26 @@ def _get_exclusion_zones(participant_id: str) -> list[dict]:
     return participant_data.get("exclusion_zones", [])
 
 
+def _repeating_section_rr(
+    rr_intervals, exclusion_zones, apply_correction
+) -> tuple[list, str | None]:
+    """Intervals of a repeating section for the HRV metrics, and an error text.
+
+    Same correction as everywhere in the app: artifacts are interpolated, no
+    beats are inserted or removed. Beats in exclusion zones are left out after
+    that, so their neighbours were corrected with the real values.
+    """
+    from rrational.cleaning.quality import beats_in_zones
+
+    rr_values = [rr.rr_ms for rr in rr_intervals]
+    error = None
+    if apply_correction:
+        result = detect_artifacts_fixpeaks(rr_values)
+        rr_values, error = result["corrected_rr"], result["error"]
+    excluded = beats_in_zones([rr.timestamp for rr in rr_intervals], exclusion_zones)
+    return [rr for rr, out in zip(rr_values, excluded) if not out], error
+
+
 def _render_repeating_section_analysis():
     """Render the Repeating Section Analysis UI.
 
@@ -1189,7 +1210,8 @@ def _render_repeating_section_analysis():
         "Apply artifact correction (NeuroKit2 Kubios)",
         value=False,
         key="repeating_analysis_correction",
-        help="Recommended for data with quality issues",
+        help="Recommended for data with quality issues. Detects artifacts after "
+        "Lipponen & Tarvainen (2019) and interpolates them, as in the other modes",
     )
 
     # Analyze button
@@ -1393,35 +1415,26 @@ def _render_repeating_section_analysis():
                     st.error("NeuroKit2 not available for HRV computation")
                     return
 
+                exclusion_zones = _get_exclusion_zones(selected_participant)
                 hrv_results = []
                 for section in analysis.sections:
                     if not section.is_valid or section.beat_count < 50:
                         continue
 
-                    rr_values = [rr.rr_ms for rr in section.rr_intervals]
-
-                    # Apply artifact correction if requested
-                    if apply_correction:
-                        try:
-                            import numpy as np
-
-                            # Convert RR intervals to peak indices for signal_fixpeaks
-                            rr_array = np.array(rr_values, dtype=float)
-                            peak_indices = np.cumsum(rr_array).astype(int)
-                            peak_indices = np.insert(peak_indices, 0, 0)
-
-                            # Call signal_fixpeaks with correct format
-                            info, corrected_peaks = nk.signal_fixpeaks(
-                                peak_indices,
-                                sampling_rate=1000,
-                                iterative=True,
-                                method="Kubios",
-                                show=False,
-                            )
-                            # Use corrected RR intervals from NeuroKit2
-                            rr_values = list(np.diff(corrected_peaks))
-                        except Exception:
-                            pass  # Use original if correction fails
+                    rr_values, error = _repeating_section_rr(
+                        section.rr_intervals, exclusion_zones, apply_correction
+                    )
+                    if error:
+                        st.error(
+                            f"Artifact detection failed, {section.label} "
+                            f"is NOT corrected: {error}"
+                        )
+                    if len(rr_values) < 50:
+                        st.warning(
+                            f"{section.label} left out: only {len(rr_values)} beats "
+                            "outside the exclusion zones"
+                        )
+                        continue
 
                     try:
                         # Convert RR intervals to peaks for NeuroKit2
@@ -1436,7 +1449,7 @@ def _render_repeating_section_analysis():
                                 "Section": section.label,
                                 "Condition": section.condition_type,
                                 "Phase": section.phase.replace("_", " ").title(),
-                                "Beats": section.beat_count,
+                                "Beats": len(rr_values),
                                 "RMSSD": f"{hrv_time['HRV_RMSSD'].values[0]:.1f}",
                                 "SDNN": f"{hrv_time['HRV_SDNN'].values[0]:.1f}",
                                 "pNN50": f"{hrv_time['HRV_pNN50'].values[0]:.1f}",
@@ -2062,6 +2075,7 @@ def _render_single_participant_analysis():
                                 pass
 
                         section_results = {}
+                        _warn_unapplied_exclusions(ready_data_v2, selected_v2_sections)
                         total_sections = len(selected_v2_sections)
                         nk = get_neurokit()
 
@@ -2274,6 +2288,9 @@ def _render_single_participant_analysis():
                                                 participant_id=pid,
                                             )
 
+                                            section_rr = _without_excluded(
+                                                section_rr, sec_data
+                                            )
                                             if section_rr:
                                                 # Clean RR intervals
                                                 cleaned_rr, stats = clean_rr_intervals(
@@ -3125,6 +3142,11 @@ def _render_single_participant_analysis():
                                 if apply_artifact_correction:
                                     st.write("    Applying artifact correction...")
                                     artifact_result = detect_artifacts_fixpeaks(rr_ms)
+                                    if artifact_result["error"]:
+                                        st.error(
+                                            f"    Artifact detection failed, {section_name} "
+                                            f"is NOT corrected: {artifact_result['error']}"
+                                        )
                                     if artifact_result["correction_applied"]:
                                         rr_ms = artifact_result["corrected_rr"]
                                         artifact_info = artifact_result
@@ -3784,6 +3806,30 @@ def _find_rrational_v2_file(
     return None
 
 
+def _without_excluded(section_rr, section):
+    """Raw intervals of a section without its exported exclusion zones."""
+    zones = [
+        {"start": z.start_timestamp, "end": z.end_timestamp}
+        for z in section.exclusion_zones
+    ]
+    return filter_exclusion_zones(section_rr, zones)[0]
+
+
+def _warn_unapplied_exclusions(export_data, section_names, prefix="") -> None:
+    """Tell the user if a file still contains the beats of its exclusion zones."""
+    affected = [
+        name
+        for name in section_names
+        if name in export_data.sections
+        and has_unapplied_exclusions(export_data.sections[name])
+    ]
+    if affected:
+        st.warning(
+            f"{prefix}Exclusion zones are NOT applied to {', '.join(affected)}: the "
+            "file comes from an older version. Export it again in the Participants tab."
+        )
+
+
 def _load_nn_from_rrational_v2(
     file_path: str,
     section_name: str,
@@ -3805,6 +3851,7 @@ def _load_nn_from_rrational_v2(
         if section_name not in export_data.sections:
             return None, {"error": f"Section '{section_name}' not found in file"}
 
+        _warn_unapplied_exclusions(export_data, [section_name], f"{file_path}: ")
         section = export_data.sections[section_name]
         nn_data = section.nn_intervals.data
 
@@ -4038,6 +4085,8 @@ def _load_raw_section_data(
                 "error": "Could not extract section from raw data (check event markers)"
             }
 
+        section_rr = _without_excluded(section_rr, section)
+
         # Clean RR intervals
         cleaning_config = st.session_state.get("cleaning_config", {})
         cleaned_rr, stats = clean_rr_intervals(section_rr, cleaning_config)
@@ -4145,6 +4194,7 @@ def _run_group_analysis(
 
             # Extract NN data from already-loaded export (fast — no file I/O per section)
             available = []
+            _warn_unapplied_exclusions(export_data, sections, f"[{pid}] ")
             for section in sections:
                 update_progress(0, f"[{pid}] Loading {section}...")
 

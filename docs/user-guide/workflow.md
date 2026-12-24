@@ -412,6 +412,8 @@ Click **"Analysis"** in the sidebar.
 
 *The Protocol Settings define the expected recording structure: total duration, section length, number of pre/post-pause sections, minimum valid duration and beats, and how to handle duration mismatches.*
 
+Beats in exclusion zones are left out. With **Apply artifact correction**, artifacts are detected and interpolated as in the other modes; no beats are inserted or removed.
+
 ### 6.4 Group Analysis
 
 ![Group Analysis mode](../assets/screenshots/31-analysis-group.png)
@@ -529,6 +531,10 @@ In the Participants tab sidebar, click **"Export for Analysis"** to save a `.rra
 - Artifact indices and categories
 - Quality metrics per segment
 - Full audit trail (detection method, parameters, exclusion zones)
+
+Beats inside exclusion zones are left out of the file. Export again after you
+change a zone. Files from version 0.9.3 or earlier still contain these beats;
+the Analysis tab warns about them.
 
 ---
 

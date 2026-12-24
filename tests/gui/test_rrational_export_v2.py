@@ -300,6 +300,38 @@ def test_missing_artifact_record_is_not_reported_as_clean(project):
     assert any("record is missing" in w for w in warnings)
 
 
+def test_zones_without_a_recording_and_in_old_files(project):
+    """Saved zones are applied by time; files that still need it are recognised."""
+    from datetime import datetime
+    from types import SimpleNamespace
+
+    from rrational.gui.persistence import save_participant_events
+    from rrational.gui.rrational_export import has_unapplied_exclusions
+    from rrational.gui.tabs.analysis import _without_excluded
+
+    _save_section(project, 0, 200)
+    _save_nn(project, "rest", 700, "2024-01-01T10:00:00")
+    section, _ = _build(project)
+    start = section.validation.start_event.timestamp
+    t0 = datetime.fromisoformat(start)
+    zone = {"start": start, "end": start[:-2] + "08", "reason": "x"}
+    save_participant_events(PID, {"exclusion_zones": [zone]}, project_path=project)
+
+    section, warnings = _build(project)
+    assert len(section.nn_intervals.data) == 189  # 0.8 s per beat, 0 to 8 s
+    assert any("11 beats in exclusion zones" in w for w in warnings)
+    assert not has_unapplied_exclusions(section)
+    # The raw data fallback of the analysis leaves the same time out
+    beats = [
+        SimpleNamespace(timestamp=t0.replace(second=s), rr_ms=800) for s in (0, 8, 9)
+    ]
+    assert _without_excluded(beats, section) == beats[2:]
+
+    zone = section.exclusion_zones[0]
+    zone.start_beat_idx = zone.end_beat_idx = 0
+    assert has_unapplied_exclusions(section)
+
+
 def _save_record(project, name, indices, **scope):
     save_artifact_corrections(
         PID,

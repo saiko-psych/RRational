@@ -220,7 +220,7 @@ def test_save_recipe_writes_runnable_script(main_window, tmp_path, monkeypatch):
     ast.parse(src)
     assert "recipe_target.csv" in src
     # The recipe replays the detection the session used, not a basic cleaning
-    assert "detect_artifacts_fixpeaks(" in src
+    assert "detect_artifacts(" in src
     assert "clean_rr_intervals" not in src
 
 
@@ -232,3 +232,30 @@ def test_save_recipe_with_empty_history_still_writes(main_window):
     src = recipe.read_text(encoding="utf-8")
     assert "No actions recorded" in src
     ast.parse(src)
+
+
+def test_recipe_finds_the_same_artifacts_as_the_app():
+    """Also around a gap, where detection starts again."""
+    from datetime import datetime, timedelta, timezone
+
+    from rrational.inspector.data_loader import beat_times
+    from rrational.inspector.history import DetectArtifacts
+    from rrational.inspector.preprocessing import detect_artifacts
+    from rrational.io.hrv_logger import RRInterval
+
+    rng = np.random.default_rng(3)
+    v = np.concatenate([rng.normal(900, 40, 100), rng.normal(450, 4, 100)])
+    v[[99, 160]] = [1600, 520]
+    seconds = np.cumsum(v) / 1000 + 60 * (np.arange(200) >= 100)
+    start = datetime(2025, 1, 1, tzinfo=timezone.utc)
+    beats = [
+        RRInterval(timestamp=start + timedelta(seconds=s), rr_ms=r, elapsed_ms=None)
+        for s, r in zip(seconds.tolist(), v.tolist())
+    ]
+    scope = {"rr_intervals": beats}
+    exec(DetectArtifacts(method="lipponen2019").to_python(), scope)
+
+    expected = detect_artifacts(v, beat_times(beats))
+    assert {99, 160} <= set(scope["artifact_indices"])
+    assert scope["artifact_indices"] == expected.indices.tolist()
+    assert scope["cleaned"].tolist() == expected.corrected_v.tolist()

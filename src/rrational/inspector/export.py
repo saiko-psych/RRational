@@ -25,7 +25,7 @@ What gets mapped:
 
 What stays empty (the inspector doesn't surface these yet):
 
-- exclusion zones, recording gaps, manual artifacts.
+- recording gaps, manual artifacts.
 """
 
 from __future__ import annotations
@@ -40,6 +40,7 @@ from rrational.gui.rrational_export import (
     ArtifactDetectionV2,
     AuditEntryV2,
     EventChoiceV2,
+    ExclusionZoneV2,
     FinalArtifactsV2,
     ManualArtifactsV2,
     MetadataV2,
@@ -50,6 +51,9 @@ from rrational.gui.rrational_export import (
     SectionDefinitionV2,
     SectionExportV2,
     SectionValidationV2,
+    _covered_seconds,
+    calculate_analysis_segments,
+    drop_excluded_rows,
     get_quality_grade,
     get_quigley_recommendation,
     save_rrational_v2,
@@ -83,6 +87,25 @@ def _slice_section_indices(
     return int(idxs[0]), int(idxs[-1]) + 1
 
 
+def _recording_beat(data: "InspectorData", i: int) -> int:
+    """Beat of the original recording at position ``i``, -1 if unknown."""
+    return i if data.beat_index is None else int(data.beat_index[i])
+
+
+def _zone_beats(data: "InspectorData", zone) -> tuple[int, int]:
+    """First and last recording beat inside a zone, (-1, -1) if unknown."""
+    inside = np.flatnonzero(
+        np.isfinite(data.v) & (data.t >= zone.start_t) & (data.t <= zone.end_t)
+    )
+    beats = [_recording_beat(data, int(i)) for i in inside]
+    # Beats that were left out before this file was opened
+    for z in data.applied_zones:
+        if z.start_t >= zone.start_t and z.end_t <= zone.end_t and z.end_beat_idx:
+            beats += [z.start_beat_idx, z.end_beat_idx]
+    beats = [b for b in beats if b >= 0]
+    return (min(beats), max(beats)) if beats else (-1, -1)
+
+
 def _build_section_export(
     data: "InspectorData",
     section,
@@ -91,6 +114,7 @@ def _build_section_export(
     timestamp: str,
     manual_added: set | None = None,
     manual_removed: set | None = None,
+    exclusions=(),
 ) -> SectionExportV2:
     """Build one SectionExportV2 from a SectionMeta + the dataset.
 
@@ -98,6 +122,9 @@ def _build_section_export(
     per-beat artifact edits (full-recording indices). The exported artifact
     set is ``(algorithm ∪ manual_added) − manual_removed`` so manual marks
     are no longer silently dropped from the .rrational file.
+
+    Beats inside ``exclusions`` (``ExclusionZone`` objects) are left out, like
+    in the Analysis tab and in exports of the Streamlit app.
     """
     manual_added = manual_added or set()
     manual_removed = manual_removed or set()
@@ -121,7 +148,9 @@ def _build_section_export(
             final_idxs = (
                 {int(i) for i in detected} | {int(i) for i in manual_added}
             ) - {int(i) for i in manual_removed}
-            corrected_slice = correct_beats(data.v, final_idxs)[start_idx:end_idx]
+            corrected_slice = correct_beats(data.v, final_idxs, data.t)[
+                start_idx:end_idx
+            ]
             # was_corrected per beat: True where the corrected value differs
             # from the raw value
             was_corrected_arr = ~np.isclose(rr_slice, corrected_slice, equal_nan=True)
@@ -152,6 +181,29 @@ def _build_section_export(
         nn_data = []
         corrections_list = []
 
+    # Leave out excluded beats (after the correction, so that their neighbours
+    # were corrected with the real values)
+    # The zones of the opened file still count, its beats are gone already.
+    known = {(round(z.start_t, 3), round(z.end_t, 3)) for z in exclusions}
+    earlier = [
+        z
+        for z in data.applied_zones
+        if (round(z.start_t, 3), round(z.end_t, 3)) not in known
+    ]
+    zones = [
+        z
+        for z in [*exclusions, *earlier]
+        if z.start_t < section.t_end and z.end_t > section.t_start
+    ]
+    excluded = np.zeros(beat_count, dtype=bool)
+    for z in zones:
+        excluded |= (t_slice >= z.start_t) & (t_slice <= z.end_t)
+    if excluded.any():
+        nn_data, corrections_list = drop_excluded_rows(
+            nn_data, corrections_list, excluded.tolist()
+        )
+    usable_beats = len(nn_data)
+
     # Artifact detection — restrict to this section's beat range
     artifact_detection = None
     final_artifacts = FinalArtifactsV2()
@@ -168,10 +220,12 @@ def _build_section_export(
             {int(i) for i in detected} | {int(i) for i in manual_added}
         ) - {int(i) for i in manual_removed}
         section_artifact_idxs = sorted(
-            int(i - start_idx) for i in effective_idxs if start_idx <= i < end_idx
+            int(i - start_idx)
+            for i in effective_idxs
+            if start_idx <= i < end_idx and not excluded[i - start_idx]
         )
         section_rate = float(
-            len(section_artifact_idxs) / beat_count if beat_count > 0 else 0.0
+            len(section_artifact_idxs) / usable_beats if usable_beats > 0 else 0.0
         )
         # PreprocessingResult.by_type is aggregate (str → total count),
         # not per-index. We can't truthfully attribute counts to a
@@ -202,31 +256,60 @@ def _build_section_export(
     # Quality
     artifact_rate = final_artifacts.rate
     duration_s = float(section.t_end - section.t_start)
+    start_iso, end_iso = _epoch_to_iso(section.t_start), _epoch_to_iso(section.t_end)
+    zone_exports = [
+        ExclusionZoneV2(
+            id=f"excl_{n + 1}",
+            start_timestamp=_epoch_to_iso(z.start_t),
+            end_timestamp=_epoch_to_iso(z.end_t),
+            start_beat_idx=first,
+            end_beat_idx=last,
+            reason=z.reason,
+        )
+        for n, z in enumerate(zones)
+        for first, last in [_zone_beats(data, z)]
+    ]
+    usable_s = duration_s - _covered_seconds(
+        [(z.start_timestamp, z.end_timestamp) for z in zone_exports], start_iso, end_iso
+    )
+    # Detection leaves out short pieces between two gaps
+    from rrational.inspector.preprocessing import unchecked_beats
+
+    unchecked = np.isin(np.arange(start_idx, end_idx), unchecked_beats(data.v, data.t))
+    detected_here = preprocessing is not None and bool((~unchecked & ~excluded).any())
     quality = QualityV2(
-        grade=get_quality_grade(artifact_rate),
-        recommendation=get_quigley_recommendation(artifact_rate, beat_count),
-        usable_beats=beat_count,
-        usable_duration_s=duration_s,
-        meets_time_domain_min=beat_count >= 100,
-        meets_freq_domain_min=beat_count >= 300 and duration_s >= 120,
+        # Without any detection the artifact rate is unknown, not zero
+        grade=get_quality_grade(artifact_rate)
+        if detected_here or manual_added
+        else "unknown",
+        recommendation=get_quigley_recommendation(artifact_rate, usable_beats),
+        usable_beats=usable_beats,
+        usable_duration_s=usable_s,
+        meets_time_domain_min=usable_beats >= 100,
+        meets_freq_domain_min=usable_beats >= 300 and usable_s >= 120,
     )
 
-    # Single data-only analysis segment (no exclusion zones in the
-    # inspector yet).
     analysis_segments: list[AnalysisSegmentV2] = []
     if beat_count > 0:
-        analysis_segments.append(
-            AnalysisSegmentV2(
-                segment_id=f"{section.name}_seg1",
-                type="data",
-                start_timestamp=_epoch_to_iso(section.t_start),
-                end_timestamp=_epoch_to_iso(section.t_end),
-                duration_s=duration_s,
-                nn_count=beat_count,
-                nn_start_idx=0,
-                nn_end_idx=beat_count - 1,
-            )
+        analysis_segments = calculate_analysis_segments(
+            datetime.fromisoformat(start_iso),
+            datetime.fromisoformat(end_iso),
+            zone_exports,
+            [],
+            section.name,
         )
+        kept_t = t_slice[~excluded]
+        position = 0
+        data_segments = [g for g in analysis_segments if g.type == "data"]
+        for seg in data_segments:
+            seg.nn_start_idx = position
+            seg_end = datetime.fromisoformat(seg.end_timestamp).timestamp()
+            if seg is data_segments[-1]:
+                position = usable_beats
+            else:
+                position = int(np.searchsorted(kept_t, seg_end, side="right"))
+            seg.nn_count = position - seg.nn_start_idx
+            seg.nn_end_idx = position - 1
 
     return SectionExportV2(
         definition=SectionDefinitionV2(
@@ -239,17 +322,17 @@ def _build_section_export(
             start_event=EventChoiceV2(
                 label=f"{section.name}_start",
                 timestamp=_epoch_to_iso(section.t_start),
-                beat_idx=start_idx,
+                beat_idx=_recording_beat(data, start_idx),
             ),
             end_event=EventChoiceV2(
                 label=f"{section.name}_end",
                 timestamp=_epoch_to_iso(section.t_end),
-                beat_idx=max(0, end_idx - 1),
+                beat_idx=_recording_beat(data, max(0, end_idx - 1)),
             ),
             total_duration_s=duration_s,
             total_beat_count=beat_count,
         ),
-        exclusion_zones=[],
+        exclusion_zones=zone_exports,
         gaps=[],
         artifact_detection=artifact_detection,
         manual_artifacts=ManualArtifactsV2(),
@@ -270,6 +353,7 @@ def build_v2_export(
     source_app: str = "RRational",
     manual_added: set | None = None,
     manual_removed: set | None = None,
+    exclusions=(),
 ) -> RRationalExportV2:
     """Build a complete :class:`RRationalExportV2` from inspector state.
 
@@ -290,6 +374,7 @@ def build_v2_export(
             timestamp=timestamp,
             manual_added=manual_added,
             manual_removed=manual_removed,
+            exclusions=exclusions,
         )
 
     source_files: list[dict] = []
@@ -323,6 +408,8 @@ def build_v2_export(
                 + (
                     " with artifact-correction applied"
                     if preprocessing is not None
+                    else " with manually marked artifacts corrected"
+                    if manual_added
                     else " (raw RR, no artifact detection)"
                 )
             ),
@@ -347,6 +434,7 @@ def export_inspector_to_rrational(
     source_path: "Path | None" = None,
     manual_added: set | None = None,
     manual_removed: set | None = None,
+    exclusions=(),
 ) -> RRationalExportV2:
     """Build + save in one call. Returns the export object for inspection.
 
@@ -360,6 +448,7 @@ def export_inspector_to_rrational(
         source_path=source_path,
         manual_added=manual_added,
         manual_removed=manual_removed,
+        exclusions=exclusions,
     )
     save_rrational_v2(export, out_path)
     return export
