@@ -197,3 +197,23 @@ def test_section_beat_count_follows_its_edges(window):
 
     window._on_section_split_requested("s", plot._times[14])
     assert [s.beat_count for s in window._data.sections] == [5, 6]
+
+
+@pytest.mark.parametrize("edit_mode", [True, False])
+def test_right_click_on_a_section_opens_its_menu(window, qtbot, monkeypatch, edit_mode):
+    from rrational.inspector.graphic_items import SectionRegion
+
+    opened = []
+    monkeypatch.setattr(
+        SectionRegion, "_show_context_menu", lambda self, pos, t: opened.append(t)
+    )
+    plot = window._browse_tab._plot
+    monkeypatch.setattr(plot.getViewBox(), "raiseContextMenu", lambda ev: None)
+    plot.set_section_edit_mode(edit_mode)
+    t = plot._times[25]
+
+    qtbot.mouseClick(plot.viewport(), Qt.RightButton, pos=_viewport_pos(plot, t, 950.0))
+
+    assert len(opened) == edit_mode
+    if edit_mode:
+        assert opened[0] == pytest.approx(t, abs=0.2)

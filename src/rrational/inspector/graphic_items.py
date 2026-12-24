@@ -67,7 +67,7 @@ class SectionRegion(pg.LinearRegionItem):
 
     # Emitted by the right-click context menu actions. The PlotWidget
     # listens and forwards to MainWindow, which mutates SectionMeta and
-    # persists via gui.persistence.save_sections.
+    # saves it for this recording (section_persistence).
     sigRenameRequested = Signal(str)  # current label
     sigDeleteRequested = Signal(str)
     sigSplitRequested = Signal(str, float)  # label, cursor_t
@@ -127,6 +127,11 @@ class SectionRegion(pg.LinearRegionItem):
         # the child lines explicitly to be safe.
         for line in self.lines:
             line.setMovable(editable)
+
+    def is_editable_at(self, t: float) -> bool:
+        """Whether time ``t`` lies in this band and edit mode is on."""
+        lo, hi = self.getRegion()
+        return self._editable and lo <= t <= hi
 
     def set_snap_function(self, snap_fn) -> None:
         """Install a ``(t: float) -> float`` snap callable.

@@ -235,6 +235,12 @@ class Dataset:
     # Marked positions that are stored in the artifact file of the Streamlit app
     # (see artifact_store); only for .rrational files.
     shared_marks: set = field(default_factory=set)
+    # The sections as they are in the file. ``data.sections`` holds the edited
+    # ones, see section_persistence.
+    file_sections: list[SectionMeta] = field(default_factory=list)
+    sections_edited: bool = False
+    # Why saved section edits are not in use, shown in the panel.
+    section_note: str = ""
 
     @classmethod
     def from_path(cls, path: Path) -> "Dataset":
