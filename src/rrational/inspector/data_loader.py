@@ -66,10 +66,14 @@ class InspectorData:
     sections: list[SectionMeta] = field(default_factory=list)
     events: list[EventMeta] = field(default_factory=list)
 
-    # For each sample the beat of the original recording (-1 at gap markers).
-    # Only for .rrational files, which hold sections and not the recording;
-    # None if the file does not say it.
+    # For each sample the beat of the original recording, -1 at gap markers and
+    # where a .rrational file does not say it. None for raw recordings, whose
+    # samples are the beats.
     beat_index: np.ndarray | None = None
+
+    # Exclusion zones that a .rrational file was exported with. Their beats are
+    # not in the data any more.
+    applied_zones: list = field(default_factory=list)
 
     # BIDS-prep metadata (all optional — older .rrational v2 files
     # without these fields load fine).
@@ -228,6 +232,9 @@ class Dataset:
     # the plot shows and what the .rrational export writes.
     corrected_v: "np.ndarray | None" = None
     use_corrected: bool = False
+    # Marked positions that are stored in the artifact file of the Streamlit app
+    # (see artifact_store); only for .rrational files.
+    shared_marks: set = field(default_factory=set)
 
     @classmethod
     def from_path(cls, path: Path) -> "Dataset":
@@ -265,18 +272,43 @@ class Dataset:
         return cls(name=path.name, data=data, path=path)
 
 
-def _recording_beats(section) -> np.ndarray | None:
-    """Recording beat of each NN row of an exported section, None if unknown."""
+def _recording_beats(section) -> np.ndarray:
+    """Recording beat of each NN row of an exported section, -1 if unknown."""
+    unknown = np.full(len(section.nn_intervals.data), -1)
     if section.validation.end_event is None:
-        return None
+        return unknown
     first = section.validation.start_event.beat_idx
     last = section.validation.end_event.beat_idx
     if not 0 <= first < last:  # exports up to v0.9.3 hold 0 for both
-        return None
+        return unknown
     beats = np.arange(first, last + 1)
     for z in section.exclusion_zones:
         beats = beats[(beats < z.start_beat_idx) | (beats > z.end_beat_idx)]
-    return beats if len(beats) == len(section.nn_intervals.data) else None
+    return beats if len(beats) == len(unknown) else unknown
+
+
+def _applied_zones(sections) -> list:
+    """Exclusion zones of an exported file, once each."""
+    import calendar
+
+    from rrational.inspector.exclusion_persistence import ExclusionZone
+
+    def epoch(iso):
+        t = datetime.fromisoformat(iso)
+        # Naive means UTC, as for the section times
+        return t.timestamp() if t.tzinfo else float(calendar.timegm(t.timetuple()))
+
+    zones = {}
+    for section in sections:
+        for z in section.exclusion_zones:
+            zones[z.start_timestamp, z.end_timestamp] = ExclusionZone(
+                start_t=epoch(z.start_timestamp),
+                end_t=epoch(z.end_timestamp),
+                reason=z.reason,
+                start_beat_idx=z.start_beat_idx,
+                end_beat_idx=z.end_beat_idx,
+            )
+    return list(zones.values())
 
 
 def load_inspector_data(filepath: Path) -> InspectorData:
@@ -305,9 +337,7 @@ def load_inspector_data(filepath: Path) -> InspectorData:
     # ------------------------------------------------------------------
     # Pass 1: build per-section arrays + collect events
     # ------------------------------------------------------------------
-    section_chunks: list[
-        tuple[SectionMeta, np.ndarray, np.ndarray, np.ndarray | None]
-    ] = []
+    section_chunks: list[tuple[SectionMeta, np.ndarray, np.ndarray, np.ndarray]] = []
     raw_events: list[EventMeta] = []
 
     for sec_name, sec in data.sections.items():
@@ -380,7 +410,7 @@ def load_inspector_data(filepath: Path) -> InspectorData:
 
     t_parts: list[np.ndarray] = []
     v_parts: list[np.ndarray] = []
-    beat_parts: list[np.ndarray | None] = []
+    beat_parts: list[np.ndarray] = []
     last_end: float | None = None
     GAP_THRESHOLD_S = 1.0  # touching = no gap; 1 s+ gap = insert NaN break
 
@@ -420,9 +450,8 @@ def load_inspector_data(filepath: Path) -> InspectorData:
         v=v_full,
         sections=sections_meta,
         events=events,
-        beat_index=None
-        if any(beats is None for beats in beat_parts)
-        else np.concatenate(beat_parts),
+        beat_index=np.concatenate(beat_parts),
+        applied_zones=_applied_zones(data.sections.values()),
     )
 
 

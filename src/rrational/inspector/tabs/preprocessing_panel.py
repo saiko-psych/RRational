@@ -452,6 +452,8 @@ class PreprocessingPanel(QWidget):
             entry = load_marks(ds, project_path)
         except Exception:
             entry = None
+        # Later changes are compared with these marks
+        ds.shared_marks = set((entry or {}).get("shared") or ())
         if entry is None:
             return
 
@@ -750,7 +752,7 @@ class PreprocessingPanel(QWidget):
         proj = getattr(self._main_window, "_project", None)
         plot = self._main_window._browse_tab._plot
         try:
-            save_marks(
+            note = save_marks(
                 ds,
                 proj.project_path if proj is not None else None,
                 detected=result.indices,
@@ -759,6 +761,8 @@ class PreprocessingPanel(QWidget):
                 added=plot.manual_added_indices(),
                 removed=plot.manual_removed_indices(),
             )
+            if note:
+                self._main_window.statusBar().showMessage(note, 10000)
         except Exception:  # pragma: no cover - autosave must not crash detect
             pass
 
@@ -870,25 +874,18 @@ class PreprocessingPanel(QWidget):
         ``ds`` keeps its hand edits because save_artifact_corrections
         rewrites the whole document — see note below).
         """
-        from rrational.inspector.artifact_store import load_marks, save_marks
+        from rrational.inspector.artifact_store import save_marks
 
         proj = getattr(self._main_window, "_project", None)
         project_path = proj.project_path if proj is not None else None
 
-        # Preserve any existing manual / excluded marks for this pid by
-        # reading them back BEFORE overwriting the algorithm set.
-        try:
-            prior = load_marks(ds, project_path) or {}
-        except Exception:
-            prior = {}
+        # Without ``added`` and ``removed`` the saved marks stay as they are
         save_marks(
             ds,
             project_path,
             detected=result.indices,
             method="lipponen2019",
             by_type=result.by_type,
-            added={m["original_idx"] for m in prior.get("manual_artifacts") or []},
-            removed=prior.get("excluded_artifact_indices") or [],
         )
 
     def _export_dataset_silent(self, ds, result) -> str | None:
@@ -1153,7 +1150,7 @@ class PreprocessingPanel(QWidget):
         result = self._last_result
         detected = result.indices if result is not None else ()
         try:
-            save_marks(
+            note = save_marks(
                 ds,
                 proj.project_path if proj is not None else None,
                 detected=detected,
@@ -1162,6 +1159,8 @@ class PreprocessingPanel(QWidget):
                 added=plot.manual_added_indices(),
                 removed=plot.manual_removed_indices(),
             )
+            if note:
+                self._main_window.statusBar().showMessage(note, 10000)
         except Exception:  # pragma: no cover - autosave must not crash UI
             pass
 

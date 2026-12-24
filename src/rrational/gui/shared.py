@@ -855,9 +855,9 @@ def cached_quality_analysis(rr_values_tuple, timestamps_tuple):
 def cached_get_plot_data(timestamps_tuple, rr_values_tuple, participant_id: str, downsample_threshold: int = 5000, flags_tuple=None):
     """Cache processed plot data (NOT the figure - that's slow to serialize).
 
-    Downsamples data if too many points for faster rendering.
-    Also pre-calculates sequential timestamps (cumulative RR time) from FULL data
-    before downsampling, for Signal Inspection mode.
+    Holds the FULL data. ``display_step`` says that only every Nth point should
+    be drawn, for faster rendering. Also pre-calculates sequential timestamps
+    (cumulative RR time) for Signal Inspection mode.
 
     Args:
         flags_tuple: Optional tuple of booleans indicating flagged (problematic) intervals (VNS only)
@@ -869,7 +869,6 @@ def cached_get_plot_data(timestamps_tuple, rr_values_tuple, participant_id: str,
     flags = list(flags_tuple) if flags_tuple else None
     n_points = len(timestamps)
 
-    # Calculate sequential timestamps from FULL data (before downsampling)
     sequential_timestamps = []
     cumulative_ms = 0
 
@@ -880,17 +879,11 @@ def cached_get_plot_data(timestamps_tuple, rr_values_tuple, participant_id: str,
             sequential_timestamps.append(seq_ts)
             cumulative_ms += rr
 
-    # Downsample if too many points (keeps every Nth point)
+    # Only the drawn line is thinned (every Nth point). The data stay complete,
+    # because artifacts, sections and marks are positions in the recording.
     step = 1
-    original_indices = list(range(n_points))
-    if n_points > downsample_threshold:
+    if downsample_threshold and n_points > downsample_threshold:
         step = n_points // downsample_threshold
-        timestamps = timestamps[::step]
-        rr_values = rr_values[::step]
-        sequential_timestamps = sequential_timestamps[::step]
-        original_indices = original_indices[::step]
-        if flags:
-            flags = flags[::step]
 
     y_min = min(rr_values)
     y_max = max(rr_values)
@@ -904,10 +897,9 @@ def cached_get_plot_data(timestamps_tuple, rr_values_tuple, participant_id: str,
         'y_max': y_max,
         'y_range': y_range,
         'n_original': n_points,
-        'n_displayed': len(timestamps),
+        'n_displayed': len(range(0, n_points, step)),
         'participant_id': participant_id,
-        'original_indices': original_indices,
-        'downsample_step': step,
+        'display_step': step,
         'total_rr_time_ms': cumulative_ms if timestamps else 0,
     }
     if flags:

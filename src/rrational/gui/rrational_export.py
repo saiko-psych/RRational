@@ -1304,12 +1304,46 @@ def has_unapplied_exclusions(section: SectionExportV2) -> bool:
     )
 
 
+def nn_matches_recording(name, nn, section_beats, timestamps) -> bool:
+    """False if saved NN intervals cannot belong to their place in the recording.
+
+    Up to v0.9.3, long recordings were processed on thinned data (every Nth
+    beat), and a section file could hold the intervals of another scope. Both
+    show in the time that the intervals span.
+    """
+    rows = nn.get("intervals") or []
+    if not rows or not timestamps:
+        return True
+    offset = nn.get("scope_offset")
+    if name == "_full":
+        offset = offset or 0
+        if len(rows) != len(timestamps):
+            return False
+    elif offset is None:
+        if name not in (section_beats or {}):
+            return True  # position unknown, nothing to compare with
+        offset, end = section_beats[name]
+        if abs(offset + len(rows) - end) > 5:
+            return False  # not the section's intervals
+    last = offset + len(rows) - 1
+    if offset < 0 or last >= len(timestamps):
+        return False
+    span = (rows[-1][0] - rows[0][0]) / 1000
+    if span == 0:
+        return True  # saved without times
+    expected = (timestamps[last] - timestamps[offset]).total_seconds()
+    return abs(span - expected) <= 2.0
+
+
 # Scopes that can contain other sections, in order of preference
 _PARENT_SCOPES = ("measurement", "first_measurement", "second_measurement", "_full")
 
 
 def _select_nn_source(
-    section_name: str, beats: tuple[int, int] | None, nn_sections: dict
+    section_name: str,
+    beats: tuple[int, int] | None,
+    nn_sections: dict,
+    artifacts: dict,
 ) -> tuple[str | None, tuple[int, int] | None, list[str]]:
     """Pick the NN data for a section: its own file, or a slice of a wider scope.
 
@@ -1323,14 +1357,25 @@ def _select_nn_source(
         parent = nn_sections.get(parent_name) or {}
         if parent_name == section_name or not parent.get("intervals"):
             continue
-        # A later detection on the full recording replaces all section
-        # detections (see save_artifact_corrections), so it also wins here.
-        if has_own and not (
-            parent_name == "_full"
-            and str(parent.get("corrected_at") or "")
-            > str(own.get("corrected_at") or "")
-        ):
-            continue
+        if has_own:
+            if not str(parent.get("corrected_at") or "") > str(
+                own.get("corrected_at") or ""
+            ):
+                continue
+            # A later detection on the full recording replaces all section
+            # detections (see save_artifact_corrections), so it also wins here.
+            # Other scopes are saved next to the section's detection. They win if
+            # the section has none: its artifacts then come from the wider scope,
+            # and so must its intervals.
+            if parent_name != "_full" and (
+                section_name in artifacts or parent_name not in artifacts
+            ):
+                if parent_name in artifacts:
+                    warnings.append(
+                        f"Section '{section_name}': using its own detection, "
+                        f"although the one on '{parent_name}' is newer"
+                    )
+                continue
         # Section beats are positions in the whole recording, the parent's
         # intervals start at beat ``scope_offset`` of the recording.
         offset = parent.get("scope_offset")
@@ -1444,8 +1489,9 @@ def build_rrational_v2(
             (first beat, end beat exclusive). Validation files hold only
             timestamps, so the caller must derive it from the recording.
         recording_timestamps: Timestamps of all beats of the recording, to find
-            the beats in exclusion zones. Without them, the times saved with
-            the NN intervals are used.
+            the beats in exclusion zones and to recognise saved intervals that
+            do not belong to it. Without them, the times saved with the NN
+            intervals are used.
         exclusion_zones: Current zones (dicts with start, end, reason) if they
             can differ from the saved events file.
 
@@ -1516,6 +1562,19 @@ def build_rrational_v2(
     validations = validations_data.get("sections", {}) if validations_data else {}
     artifacts = artifacts_data.get("sections", {}) if artifacts_data else {}
     nn_sections = nn_data.get("sections", {}) if nn_data else {}
+
+    unusable = [
+        name
+        for name, nn in nn_sections.items()
+        if not nn_matches_recording(name, nn, section_beats, recording_timestamps)
+    ]
+    if unusable:
+        nn_sections = {k: v for k, v in nn_sections.items() if k not in unusable}
+        artifacts = {k: v for k, v in artifacts.items() if k not in unusable}
+        warnings.append(
+            f"Saved NN intervals of {', '.join(unusable)} do not fit the recording "
+            "and are not used. Please run the artifact detection again"
+        )
 
     for section_name in sections_to_export:
         # Get validation data for this section
@@ -1614,7 +1673,7 @@ def build_rrational_v2(
 
         # Get artifact detection for this section
         nn_source, nn_slice, source_warnings = _select_nn_source(
-            section_name, beats, nn_sections
+            section_name, beats, nn_sections, artifacts
         )
         warnings.extend(source_warnings)
         # Get NN intervals for this section
@@ -1624,6 +1683,15 @@ def build_rrational_v2(
 
         if nn_source and nn_slice is None:
             # Section has its own NN data
+            own_start = section_nn.get("scope_offset")
+            if own_start is not None and beats:
+                own_end = own_start + len(section_nn["intervals"])
+                if max(abs(own_start - beats[0]), abs(own_end - beats[1])) > 5:
+                    warnings.append(
+                        f"Section '{section_name}': its events were moved after the "
+                        "artifact detection. The export holds the old range; run "
+                        "the detection again"
+                    )
             nn_correction = NNCorrectionV2(
                 method=section_nn.get("correction_method", "none"),
                 corrected_at=section_nn.get("corrected_at"),
@@ -1895,8 +1963,10 @@ def build_rrational_v2(
                         nn_idx += 1
                     seg.nn_count = nn_idx - seg.nn_start_idx
                     seg.nn_end_idx = nn_idx - 1
-            except (ValueError, TypeError):
-                pass
+            except (ValueError, TypeError) as e:
+                warnings.append(
+                    f"Section '{section_name}': analysis segments missing ({e})"
+                )
 
         # Build section export
         section_export = SectionExportV2(
@@ -2006,6 +2076,16 @@ def calculate_analysis_segments(
                 "reason": f"Recording gap ({gap.gap_duration_s:.1f}s)",
             }
         )
+
+    # Same rule as in _overlap_seconds: with mixed input, ignore the time zones
+    times = [section_start_ts, section_end_ts]
+    times += [b[k] for b in breaks for k in ("start", "end")]
+    if len({t.tzinfo is None for t in times}) > 1:
+        section_start_ts = section_start_ts.replace(tzinfo=None)
+        section_end_ts = section_end_ts.replace(tzinfo=None)
+        for b in breaks:
+            b["start"] = b["start"].replace(tzinfo=None)
+            b["end"] = b["end"].replace(tzinfo=None)
 
     # Sort breaks by start time
     breaks.sort(key=lambda b: b["start"])

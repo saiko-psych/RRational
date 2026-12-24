@@ -88,19 +88,22 @@ def _slice_section_indices(
 
 
 def _recording_beat(data: "InspectorData", i: int) -> int:
-    """Beat of the original recording at position ``i`` (``i`` if unknown)."""
+    """Beat of the original recording at position ``i``, -1 if unknown."""
     return i if data.beat_index is None else int(data.beat_index[i])
 
 
 def _zone_beats(data: "InspectorData", zone) -> tuple[int, int]:
-    """First and last recording beat inside a zone, (-1, -1) if there is none."""
+    """First and last recording beat inside a zone, (-1, -1) if unknown."""
     inside = np.flatnonzero(
         np.isfinite(data.v) & (data.t >= zone.start_t) & (data.t <= zone.end_t)
     )
-    if len(inside) == 0:
-        return -1, -1
     beats = [_recording_beat(data, int(i)) for i in inside]
-    return min(beats), max(beats)
+    # Beats that were left out before this file was opened
+    for z in data.applied_zones:
+        if z.start_t >= zone.start_t and z.end_t <= zone.end_t and z.end_beat_idx:
+            beats += [z.start_beat_idx, z.end_beat_idx]
+    beats = [b for b in beats if b >= 0]
+    return (min(beats), max(beats)) if beats else (-1, -1)
 
 
 def _build_section_export(
@@ -180,8 +183,17 @@ def _build_section_export(
 
     # Leave out excluded beats (after the correction, so that their neighbours
     # were corrected with the real values)
+    # The zones of the opened file still count, its beats are gone already.
+    known = {(round(z.start_t, 3), round(z.end_t, 3)) for z in exclusions}
+    earlier = [
+        z
+        for z in data.applied_zones
+        if (round(z.start_t, 3), round(z.end_t, 3)) not in known
+    ]
     zones = [
-        z for z in exclusions if z.start_t < section.t_end and z.end_t > section.t_start
+        z
+        for z in [*exclusions, *earlier]
+        if z.start_t < section.t_end and z.end_t > section.t_start
     ]
     excluded = np.zeros(beat_count, dtype=bool)
     for z in zones:

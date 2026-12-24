@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from rrational.gui.rrational_export import load_rrational_v2
+from rrational.gui.rrational_export import load_rrational_v2, save_rrational_v2
 from rrational.inspector.data_loader import EventMeta, InspectorData, SectionMeta
 from rrational.inspector.export import build_v2_export, export_inspector_to_rrational
 from rrational.inspector.preprocessing import detect_artifacts
@@ -222,3 +222,69 @@ def test_unchecked_section_has_no_grade():
     )
     assert export.sections["long"].quality.grade != "unknown"
     assert export.sections["short"].quality.grade == "unknown"
+
+
+def test_zones_and_beats_survive_a_second_export(tmp_path):
+    """The file's own zones count, although their beats are gone already."""
+    from rrational.inspector.data_loader import load_inspector_data
+    from rrational.inspector.exclusion_persistence import ExclusionZone
+
+    t = 1_700_000_000 + 0.8 * np.arange(400)
+    data = InspectorData(
+        t=t,
+        v=800.0 + np.arange(400) % 7,
+        sections=[SectionMeta("s", float(t[0]), float(t[-1]), 400)],
+    )
+    zone = ExclusionZone(start_t=float(t[100]), end_t=float(t[149]), reason="motion")
+    first, second = tmp_path / "P.rrational", tmp_path / "P2.rrational"
+    export_inspector_to_rrational(data, first, participant_id="P", exclusions=[zone])
+    opened = load_inspector_data(first)
+    export_inspector_to_rrational(opened, second, participant_id="P")
+    a, b = (load_rrational_v2(p).sections["s"] for p in (first, second))
+    assert b.exclusion_zones == a.exclusion_zones
+    assert b.quality.usable_duration_s == a.quality.usable_duration_s
+    assert [s.type for s in b.analysis_segments] == ["data", "excluded", "data"] or [
+        s.nn_count for s in b.analysis_segments
+    ] == [s.nn_count for s in a.analysis_segments]
+    again = load_inspector_data(second)
+    assert again.beat_index.tolist() == [*range(100), *range(150, 400)]
+
+    # An old file does not know its beats. The copy must not invent them.
+    old = load_rrational_v2(first)
+    for event in ("start_event", "end_event"):
+        getattr(old.sections["s"].validation, event).beat_idx = 0
+    save_rrational_v2(old, first)
+    export_inspector_to_rrational(
+        load_inspector_data(first), second, participant_id="P"
+    )
+    assert set(load_inspector_data(second).beat_index.tolist()) == {-1}
+
+
+def test_studies_with_the_same_ids_do_not_share_marks(tmp_path):
+    import yaml
+
+    from rrational.inspector.artifact_store import load_marks, save_marks
+    from rrational.inspector.data_loader import Dataset
+
+    def study(name):
+        t = 1_700_000_000 + 0.8 * np.arange(400)
+        data = InspectorData(
+            t=t,
+            v=800.0 + np.arange(400) % 7,
+            sections=[SectionMeta("s", float(t[0]), float(t[-1]), 400)],
+        )
+        path = tmp_path / name / "P.rrational"
+        path.parent.mkdir(parents=True)
+        export_inspector_to_rrational(data, path, participant_id="P")
+        return Dataset.from_path(path)
+
+    # Next to the files of the app, and somewhere else
+    for a, b in (("A/processed", "B/processed"), ("C", "D")):
+        a, b = study(a), study(b)
+        save_marks(a, None, detected=[3], added={50}, removed=[])
+        assert load_marks(a, None)["manual_artifacts"] == [{"original_idx": 50}]
+        assert load_marks(b, None) is None
+        save_marks(b, None, added=set(), removed=[])
+        assert not (b.path.parent / "P_artifacts.yml").exists()
+    shared = yaml.safe_load((tmp_path / "A/processed/P_artifacts.yml").read_text())
+    assert [m["plot_idx"] for m in shared["sections"]["s"]["manual_artifacts"]] == [50]
