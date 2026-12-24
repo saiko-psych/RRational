@@ -1022,6 +1022,26 @@ def _get_exclusion_zones(participant_id: str) -> list[dict]:
     return participant_data.get("exclusion_zones", [])
 
 
+def _repeating_section_rr(
+    rr_intervals, exclusion_zones, apply_correction
+) -> tuple[list, str | None]:
+    """Intervals of a repeating section for the HRV metrics, and an error text.
+
+    Same correction as everywhere in the app: artifacts are interpolated, no
+    beats are inserted or removed. Beats in exclusion zones are left out after
+    that, so their neighbours were corrected with the real values.
+    """
+    from rrational.cleaning.quality import beats_in_zones
+
+    rr_values = [rr.rr_ms for rr in rr_intervals]
+    error = None
+    if apply_correction:
+        result = detect_artifacts_fixpeaks(rr_values)
+        rr_values, error = result["corrected_rr"], result["error"]
+    excluded = beats_in_zones([rr.timestamp for rr in rr_intervals], exclusion_zones)
+    return [rr for rr, out in zip(rr_values, excluded) if not out], error
+
+
 def _render_repeating_section_analysis():
     """Render the Repeating Section Analysis UI.
 
@@ -1190,7 +1210,8 @@ def _render_repeating_section_analysis():
         "Apply artifact correction (NeuroKit2 Kubios)",
         value=False,
         key="repeating_analysis_correction",
-        help="Recommended for data with quality issues",
+        help="Recommended for data with quality issues. Detects artifacts after "
+        "Lipponen & Tarvainen (2019) and interpolates them, as in the other modes",
     )
 
     # Analyze button
@@ -1394,35 +1415,26 @@ def _render_repeating_section_analysis():
                     st.error("NeuroKit2 not available for HRV computation")
                     return
 
+                exclusion_zones = _get_exclusion_zones(selected_participant)
                 hrv_results = []
                 for section in analysis.sections:
                     if not section.is_valid or section.beat_count < 50:
                         continue
 
-                    rr_values = [rr.rr_ms for rr in section.rr_intervals]
-
-                    # Apply artifact correction if requested
-                    if apply_correction:
-                        try:
-                            import numpy as np
-
-                            # Convert RR intervals to peak indices for signal_fixpeaks
-                            rr_array = np.array(rr_values, dtype=float)
-                            peak_indices = np.cumsum(rr_array).astype(int)
-                            peak_indices = np.insert(peak_indices, 0, 0)
-
-                            # Call signal_fixpeaks with correct format
-                            info, corrected_peaks = nk.signal_fixpeaks(
-                                peak_indices,
-                                sampling_rate=1000,
-                                iterative=True,
-                                method="Kubios",
-                                show=False,
-                            )
-                            # Use corrected RR intervals from NeuroKit2
-                            rr_values = list(np.diff(corrected_peaks))
-                        except Exception:
-                            pass  # Use original if correction fails
+                    rr_values, error = _repeating_section_rr(
+                        section.rr_intervals, exclusion_zones, apply_correction
+                    )
+                    if error:
+                        st.error(
+                            f"Artifact detection failed, {section.label} "
+                            f"is NOT corrected: {error}"
+                        )
+                    if len(rr_values) < 50:
+                        st.warning(
+                            f"{section.label} left out: only {len(rr_values)} beats "
+                            "outside the exclusion zones"
+                        )
+                        continue
 
                     try:
                         # Convert RR intervals to peaks for NeuroKit2
@@ -1437,7 +1449,7 @@ def _render_repeating_section_analysis():
                                 "Section": section.label,
                                 "Condition": section.condition_type,
                                 "Phase": section.phase.replace("_", " ").title(),
-                                "Beats": section.beat_count,
+                                "Beats": len(rr_values),
                                 "RMSSD": f"{hrv_time['HRV_RMSSD'].values[0]:.1f}",
                                 "SDNN": f"{hrv_time['HRV_SDNN'].values[0]:.1f}",
                                 "pNN50": f"{hrv_time['HRV_pNN50'].values[0]:.1f}",

@@ -412,6 +412,8 @@ Click **"Analysis"** in the sidebar.
 
 *The Protocol Settings define the expected recording structure: total duration, section length, number of pre/post-pause sections, minimum valid duration and beats, and how to handle duration mismatches.*
 
+Beats in exclusion zones are left out. With **Apply artifact correction**, artifacts are detected and interpolated as in the other modes; no beats are inserted or removed.
+
 ### 6.4 Group Analysis
 
 ![Group Analysis mode](../assets/screenshots/31-analysis-group.png)
