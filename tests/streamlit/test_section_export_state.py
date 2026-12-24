@@ -405,3 +405,85 @@ def test_segments_too_short_to_check_are_not_clean(monkeypatch):
         [800] * 48, ts, set(range(8, 48, 8)), method="lipponen2019"
     )
     assert not gui.found_nothing(result)
+
+
+@pytest.mark.parametrize("button", ["sidebar_save_artifacts_", "frag_save_btn_"])
+def test_changes_in_a_section_that_is_not_detected_again(app, tmp_path, button):
+    """A deleted mark came back, and a new one was not corrected."""
+    rr = app.session_state[f"plot_data_{PID}"]["rr_values"]
+
+    def mark(i):
+        return {"original_idx": i, "plot_idx": i, "rr_value": rr[i]}
+
+    a, _ = BOUNDS["late"]
+    old, new = a + 500, a + 700
+    found = _detect(app, "all_validated")["sections_results"]["late"]
+    excluded = found["artifact_indices"][0] + a
+    app.session_state[f"manual_artifacts_{PID}"] = [mark(old)]
+    _click(app, button)
+    before = persistence.load_nn_intervals(PID, data_dir=str(tmp_path / "raw"))
+
+    # Delete, set and exclude in "late", but detect another part only
+    app.session_state[f"manual_artifacts_{PID}"] = [mark(new)]
+    app.session_state[f"artifact_exclusions_{PID}"] = {excluded}
+    assert _detect(app, "custom")["scope"]["type"] == "custom"
+    app.run(timeout=T)
+    _click(app, button)
+
+    record = _records(tmp_path)["late"]
+    assert [m["original_idx"] for m in record["manual_artifacts"]] == [new]
+    assert record["excluded_artifact_indices"] == [excluded]
+    rows = _nn(tmp_path)["late"]
+    assert rows[old - a][1] == rr[old] and rows[excluded - a][1] == rr[excluded]
+    neighbours = (rr[new - 1] + rr[new + 1]) / 2
+    assert rows[new - a][1] == pytest.approx(neighbours, abs=0.1) != rr[new]
+    # Still the old detection: a newer one on a wider scope must win over it
+    after = persistence.load_nn_intervals(PID, data_dir=str(tmp_path / "raw"))
+    for name in BOUNDS:
+        times = [x["sections"][name]["corrected_at"] for x in (before, after)]
+        assert times[0] == times[1]
+
+    at = _open(tmp_path)
+    assert [m["original_idx"] for m in at.session_state[f"manual_artifacts_{PID}"]] == [
+        new
+    ]
+
+
+def test_a_click_marks_a_beat_only_once(app, monkeypatch):
+    """The plot reports the last click in every rerun, not only when it is new."""
+    import json
+
+    import streamlit_plotly_events
+
+    clicked = []
+
+    def plot(**kwargs):
+        figures.append(json.loads(kwargs["plot_obj"]))
+        return json.dumps(clicked)
+
+    figures = []
+    monkeypatch.setattr(streamlit_plotly_events, "_component_func", plot)
+    _by_key(app.radio, "plot_mode_").set_value("Signal Inspection").run(timeout=T)
+    beat = 3500
+
+    def click():
+        """Report the beat like the plot does, with the index of its curve."""
+        data = figures[-1]["data"]
+        curve = next(i for i, t in enumerate(data) if t.get("name") == "RR Intervals")
+        time = app.session_state[f"plot_data_{PID}"]["sequential_timestamps"][beat]
+        clicked[:] = [{"x": str(time), "curveNumber": curve, "pointNumber": beat}]
+        app.run(timeout=T)
+        assert not app.exception
+
+    def marks():
+        return [m["original_idx"] for m in app.session_state[f"manual_artifacts_{PID}"]]
+
+    for expected in ([beat], [], [beat]):
+        click()
+        assert marks() == expected
+        point = list(clicked)
+        # Other widgets; nothing is reported while the plot is built again
+        for reported in (point, point, [], point):
+            clicked[:] = reported
+            app.run(timeout=T)
+            assert marks() == expected
