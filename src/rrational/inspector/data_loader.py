@@ -66,6 +66,11 @@ class InspectorData:
     sections: list[SectionMeta] = field(default_factory=list)
     events: list[EventMeta] = field(default_factory=list)
 
+    # For each sample the beat of the original recording (-1 at gap markers).
+    # Only for .rrational files, which hold sections and not the recording;
+    # None if the file does not say it.
+    beat_index: np.ndarray | None = None
+
     # BIDS-prep metadata (all optional — older .rrational v2 files
     # without these fields load fine).
     experimenter: str = ""
@@ -260,6 +265,20 @@ class Dataset:
         return cls(name=path.name, data=data, path=path)
 
 
+def _recording_beats(section) -> np.ndarray | None:
+    """Recording beat of each NN row of an exported section, None if unknown."""
+    if section.validation.end_event is None:
+        return None
+    first = section.validation.start_event.beat_idx
+    last = section.validation.end_event.beat_idx
+    if not 0 <= first < last:  # exports up to v0.9.3 hold 0 for both
+        return None
+    beats = np.arange(first, last + 1)
+    for z in section.exclusion_zones:
+        beats = beats[(beats < z.start_beat_idx) | (beats > z.end_beat_idx)]
+    return beats if len(beats) == len(section.nn_intervals.data) else None
+
+
 def load_inspector_data(filepath: Path) -> InspectorData:
     """Read a .rrational v2 file and return a flat ``InspectorData``.
 
@@ -286,7 +305,9 @@ def load_inspector_data(filepath: Path) -> InspectorData:
     # ------------------------------------------------------------------
     # Pass 1: build per-section arrays + collect events
     # ------------------------------------------------------------------
-    section_chunks: list[tuple[SectionMeta, np.ndarray, np.ndarray]] = []
+    section_chunks: list[
+        tuple[SectionMeta, np.ndarray, np.ndarray, np.ndarray | None]
+    ] = []
     raw_events: list[EventMeta] = []
 
     for sec_name, sec in data.sections.items():
@@ -321,7 +342,7 @@ def load_inspector_data(filepath: Path) -> InspectorData:
             t_end=float(t_section[-1]),
             beat_count=len(rr_ms),
         )
-        section_chunks.append((meta, t_section, rr_ms))
+        section_chunks.append((meta, t_section, rr_ms, _recording_beats(sec)))
 
         # Section-boundary events. Same boundary often appears as both
         # an end_event of one section and the start_event of the next;
@@ -359,10 +380,11 @@ def load_inspector_data(filepath: Path) -> InspectorData:
 
     t_parts: list[np.ndarray] = []
     v_parts: list[np.ndarray] = []
+    beat_parts: list[np.ndarray | None] = []
     last_end: float | None = None
     GAP_THRESHOLD_S = 1.0  # touching = no gap; 1 s+ gap = insert NaN break
 
-    for meta, t_sec, v_sec in section_chunks:
+    for _meta, t_sec, v_sec, beats in section_chunks:
         if last_end is not None and (t_sec[0] - last_end) > GAP_THRESHOLD_S:
             # Insert a single NaN sample at the midpoint so the line
             # breaks. Midpoint keeps the x-axis monotonic and gives a
@@ -370,8 +392,10 @@ def load_inspector_data(filepath: Path) -> InspectorData:
             gap_t = (last_end + t_sec[0]) / 2.0
             t_parts.append(np.array([gap_t]))
             v_parts.append(np.array([_GAP_VALUE]))
+            beat_parts.append(np.array([-1]))
         t_parts.append(t_sec)
         v_parts.append(v_sec)
+        beat_parts.append(beats)
         last_end = float(t_sec[-1])
 
     t_full = np.concatenate(t_parts)
@@ -396,6 +420,9 @@ def load_inspector_data(filepath: Path) -> InspectorData:
         v=v_full,
         sections=sections_meta,
         events=events,
+        beat_index=None
+        if any(beats is None for beats in beat_parts)
+        else np.concatenate(beat_parts),
     )
 
 

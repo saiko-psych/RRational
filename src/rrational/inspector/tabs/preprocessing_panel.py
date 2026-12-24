@@ -976,6 +976,9 @@ class PreprocessingPanel(QWidget):
                 manual_removed={
                     int(i) for i in saved.get("excluded_artifact_indices") or []
                 },
+                exclusions=load_exclusion_zones(
+                    pid, project_path=proj.project_path if proj is not None else None
+                ),
             )
         except Exception:
             return None
@@ -1292,6 +1295,7 @@ class PreprocessingPanel(QWidget):
                 source_path=active_ds.path,
                 manual_added=manual_added,
                 manual_removed=manual_removed,
+                exclusions=list(plot._exclusion_zones),
             )
         except Exception as e:
             QMessageBox.critical(

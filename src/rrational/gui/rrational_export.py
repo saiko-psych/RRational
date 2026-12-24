@@ -188,6 +188,8 @@ class ExclusionZoneV2:
     id: str
     start_timestamp: str  # ISO format
     end_timestamp: str  # ISO format
+    # First and last beat of the recording inside the zone, -1 if there is none.
+    # Both are 0 in files whose NN data still contains the excluded beats.
     start_beat_idx: int
     end_beat_idx: int
     reason: str = ""
@@ -1255,6 +1257,53 @@ def _overlap_seconds(a_start: str, a_end: str, b_start: str, b_end: str) -> floa
     return max(0.0, (end - start).total_seconds())
 
 
+def _covered_seconds(ranges: list[tuple[str, str]], start: str, end: str) -> float:
+    """Seconds of [start, end] covered by the ranges, overlaps counted once."""
+    from datetime import datetime as dt
+
+    try:
+        points = [dt.fromisoformat(t) for pair in [(start, end), *ranges] for t in pair]
+    except (ValueError, TypeError):
+        return 0.0
+    if len({p.tzinfo is None for p in points}) > 1:  # same rule as _overlap_seconds
+        points = [p.replace(tzinfo=None) for p in points]
+    pairs = list(zip(points[::2], points[1::2]))
+    position, limit = pairs[0]
+    total = 0.0
+    for range_start, range_end in sorted(pairs[1:]):
+        range_start, range_end = max(range_start, position), min(range_end, limit)
+        if range_end > range_start:
+            total += (range_end - range_start).total_seconds()
+            position = range_end
+    return total
+
+
+def drop_excluded_rows(rows, corrections, excluded) -> tuple[list, list]:
+    """Remove the rows flagged in ``excluded`` and renumber the corrections.
+
+    Row timestamps stay as they are, so the removed time remains visible.
+    """
+    new_index = {}
+    for i, out in enumerate(excluded):
+        if not out:
+            new_index[i] = len(new_index)
+    return (
+        [row for row, out in zip(rows, excluded) if not out],
+        [
+            {**c, "nn_idx": new_index[c["nn_idx"]]}
+            for c in corrections
+            if c.get("nn_idx") in new_index
+        ],
+    )
+
+
+def has_unapplied_exclusions(section: SectionExportV2) -> bool:
+    """True for files whose NN data still contains the excluded beats."""
+    return any(
+        z.start_beat_idx == 0 and z.end_beat_idx == 0 for z in section.exclusion_zones
+    )
+
+
 # Scopes that can contain other sections, in order of preference
 _PARENT_SCOPES = ("measurement", "first_measurement", "second_measurement", "_full")
 
@@ -1308,8 +1357,11 @@ def _artifact_record(
     nn_source: str | None,
     beats: tuple[int, int] | None,
     artifacts: dict,
+    excluded: set[int],
 ) -> dict:
     """Saved artifacts of a section, limited to the section's own beats.
+
+    Beats in exclusion zones (``excluded``) are left out like in the NN data.
 
     Detections on a wider scope are stored under that scope's name only.
     """
@@ -1335,7 +1387,7 @@ def _artifact_record(
                     continue  # this detection does not cover the section
 
         def inside(i, limits=limits):
-            return limits is None or limits[0] <= i < limits[1]
+            return i not in excluded and (limits is None or limits[0] <= i < limits[1])
 
         indices, by_type = recording_artifact_indices(record)
         return {
@@ -1364,6 +1416,8 @@ def build_rrational_v2(
     raw_rr_fallback: dict[str, list] | None = None,
     recording_gaps: list[dict] | None = None,
     section_beats: dict[str, tuple[int, int]] | None = None,
+    recording_timestamps: list | None = None,
+    exclusion_zones: list[dict] | None = None,
 ) -> tuple[RRationalExportV2, list[str]]:
     """Build a v2.0 export by consolidating data from intermediate files.
 
@@ -1389,11 +1443,16 @@ def build_rrational_v2(
         section_beats: Position of each section in the whole recording as
             (first beat, end beat exclusive). Validation files hold only
             timestamps, so the caller must derive it from the recording.
+        recording_timestamps: Timestamps of all beats of the recording, to find
+            the beats in exclusion zones. Without them, the times saved with
+            the NN intervals are used.
+        exclusion_zones: Current zones (dicts with start, end, reason) if they
+            can differ from the saved events file.
 
     Returns:
         Tuple of (RRationalExportV2, list of warnings/errors)
     """
-    from datetime import datetime as dt
+    from datetime import datetime as dt, timedelta
     from rrational import __version__ as rrational_version
     from rrational.gui.persistence import (
         load_participant_events,
@@ -1434,7 +1493,19 @@ def build_rrational_v2(
     all_gaps = _build_recording_gaps(recording_gaps)
 
     # Get exclusion zones from events data
-    exclusion_zones_raw = events_data.get("exclusion_zones", []) if events_data else []
+    from rrational.cleaning.quality import beats_in_zones, to_naive_utc
+
+    exclusion_zones_raw = exclusion_zones
+    if exclusion_zones_raw is None:
+        exclusion_zones_raw = (events_data or {}).get("exclusion_zones", [])
+    zone_beats = []
+    for zone in exclusion_zones_raw:
+        inside = [
+            i
+            for i, out in enumerate(beats_in_zones(recording_timestamps or [], [zone]))
+            if out
+        ]
+        zone_beats.append((inside[0], inside[-1]) if inside else (-1, -1))
 
     # Build sections
     sections = {}
@@ -1503,18 +1574,22 @@ def build_rrational_v2(
         section_end_ts = end_evt.get("timestamp", "")
 
         for i, zone in enumerate(exclusion_zones_raw):
-            zone_start = zone.get("start", "")
-            zone_end = zone.get("end", "")
+            zone_start = _as_iso(zone.get("start") or "")
+            zone_end = _as_iso(zone.get("end") or "")
 
-            # Check if zone overlaps with section (simple string comparison for ISO timestamps)
             if zone_start and zone_end and section_start_ts and section_end_ts:
-                if zone_end > section_start_ts and zone_start < section_end_ts:
+                if (
+                    _overlap_seconds(
+                        zone_start, zone_end, section_start_ts, section_end_ts
+                    )
+                    > 0
+                ):
                     excl = ExclusionZoneV2(
                         id=f"excl_{i + 1}",
                         start_timestamp=zone_start,
                         end_timestamp=zone_end,
-                        start_beat_idx=zone.get("start_beat_idx", 0),
-                        end_beat_idx=zone.get("end_beat_idx", 0),
+                        start_beat_idx=zone_beats[i][0],
+                        end_beat_idx=zone_beats[i][1],
                         reason=zone.get("reason", ""),
                         created_at=zone.get("created_at"),
                     )
@@ -1542,7 +1617,123 @@ def build_rrational_v2(
             section_name, beats, nn_sections
         )
         warnings.extend(source_warnings)
-        section_artifacts = _artifact_record(section_name, nn_source, beats, artifacts)
+        # Get NN intervals for this section
+        nn_correction = NNCorrectionV2()
+        nn_intervals = NNIntervalsDataV2()
+        section_nn = nn_sections.get(nn_source) or {}
+
+        if nn_source and nn_slice is None:
+            # Section has its own NN data
+            nn_correction = NNCorrectionV2(
+                method=section_nn.get("correction_method", "none"),
+                corrected_at=section_nn.get("corrected_at"),
+                intervals_corrected=section_nn.get("intervals_corrected", 0),
+            )
+            nn_intervals = NNIntervalsDataV2(
+                data=section_nn.get("intervals", []),
+                corrections=section_nn.get("corrections", []),
+            )
+        elif nn_source:
+            # Slice from the wider scope; timestamps and correction indices
+            # become relative to the section start
+            local_start, local_end = nn_slice
+            rows = section_nn["intervals"][local_start:local_end]
+            corrections = [
+                {**c, "nn_idx": c["nn_idx"] - local_start}
+                for c in section_nn.get("corrections", [])
+                if local_start <= c.get("nn_idx", -1) < local_end
+            ]
+            nn_correction = NNCorrectionV2(
+                # Nothing changed in this part: same rule as for a section's own file
+                method=section_nn.get("correction_method", "none")
+                if corrections or section_nn.get("correction_method") == "unknown"
+                else "none",
+                corrected_at=section_nn.get("corrected_at"),
+                intervals_corrected=len(corrections),
+            )
+            nn_intervals = NNIntervalsDataV2(
+                data=[[iv[0] - rows[0][0], iv[1], iv[2]] for iv in rows],
+                corrections=corrections,
+            )
+            warnings.append(
+                f"Section '{section_name}' using NN intervals sliced from '{nn_source}'"
+            )
+        else:
+            # Try raw RR fallback if provided
+            if raw_rr_fallback and section_name in raw_rr_fallback:
+                raw_rr_data = raw_rr_fallback[section_name]
+                if raw_rr_data:
+                    # Convert raw RR to NN format: [[timestamp_ms, nn_ms, was_corrected], ...]
+                    # raw_rr_data is expected to be [[timestamp_ms, rr_ms], ...]
+                    nn_data_from_raw = []
+                    for item in raw_rr_data:
+                        if len(item) >= 2:
+                            ts_ms = item[0]
+                            rr_ms = item[1]
+                            nn_data_from_raw.append(
+                                [ts_ms, rr_ms, False]
+                            )  # was_corrected=False
+                    if nn_data_from_raw:
+                        nn_intervals = NNIntervalsDataV2(
+                            data=nn_data_from_raw,
+                            corrections=[],  # No corrections for raw data
+                        )
+                        nn_source = "raw_rr_fallback"
+                        warnings.append(
+                            f"Section '{section_name}' using raw RR intervals (no artifact correction)"
+                        )
+
+            if not nn_source:
+                warnings.append(
+                    f"Section '{section_name}' has no NN intervals - analysis may use raw data"
+                )
+
+        # Leave out the beats in exclusion zones. The artifacts were corrected
+        # before, so their neighbours are the real ones.
+        rows = nn_intervals.data
+        first_beat = beats[0] if beats else None
+        if nn_source == section_name:
+            first_beat = section_nn.get("scope_offset", first_beat)
+            if "scope_offset" not in section_nn and (
+                beats is None or beats[1] - beats[0] != len(rows)
+            ):
+                first_beat = None  # position in the recording unknown
+        row_times = []
+        if first_beat is not None and recording_timestamps:
+            row_times = list(recording_timestamps[first_beat : first_beat + len(rows)])
+        if len(row_times) != len(rows):
+            try:
+                start = dt.fromisoformat(section_start_ts)
+                row_times = [start + timedelta(milliseconds=row[0]) for row in rows]
+            except (ValueError, TypeError):
+                row_times = [None] * len(rows)
+        excluded = beats_in_zones(
+            row_times,
+            [
+                {"start": z.start_timestamp, "end": z.end_timestamp}
+                for z in section_exclusions
+            ],
+        )
+        excluded_beats = set()
+        if any(excluded):
+            excluded_beats = {
+                (first_beat or 0) + i for i, out in enumerate(excluded) if out
+            }
+            nn_intervals = NNIntervalsDataV2(
+                *drop_excluded_rows(rows, nn_intervals.corrections, excluded)
+            )
+            row_times = [t for t, out in zip(row_times, excluded) if not out]
+            nn_correction.intervals_corrected = len(nn_intervals.corrections)
+            if not nn_intervals.corrections and nn_correction.method != "unknown":
+                nn_correction.method = "none"
+            warnings.append(
+                f"Section '{section_name}': {len(excluded_beats)} beats in "
+                "exclusion zones left out"
+            )
+
+        section_artifacts = _artifact_record(
+            section_name, nn_source, beats, artifacts, excluded_beats
+        )
         artifact_detection = None
         manual_artifacts = ManualArtifactsV2()
         final_artifacts = FinalArtifactsV2()
@@ -1619,77 +1810,6 @@ def build_rrational_v2(
                 rate=final_rate,  # Rate will be recalculated below with beat count
             )
 
-        # Get NN intervals for this section
-        nn_correction = NNCorrectionV2()
-        nn_intervals = NNIntervalsDataV2()
-        section_nn = nn_sections.get(nn_source) or {}
-
-        if nn_source and nn_slice is None:
-            # Section has its own NN data
-            nn_correction = NNCorrectionV2(
-                method=section_nn.get("correction_method", "none"),
-                corrected_at=section_nn.get("corrected_at"),
-                intervals_corrected=section_nn.get("intervals_corrected", 0),
-            )
-            nn_intervals = NNIntervalsDataV2(
-                data=section_nn.get("intervals", []),
-                corrections=section_nn.get("corrections", []),
-            )
-        elif nn_source:
-            # Slice from the wider scope; timestamps and correction indices
-            # become relative to the section start
-            local_start, local_end = nn_slice
-            rows = section_nn["intervals"][local_start:local_end]
-            corrections = [
-                {**c, "nn_idx": c["nn_idx"] - local_start}
-                for c in section_nn.get("corrections", [])
-                if local_start <= c.get("nn_idx", -1) < local_end
-            ]
-            nn_correction = NNCorrectionV2(
-                # Nothing changed in this part: same rule as for a section's own file
-                method=section_nn.get("correction_method", "none")
-                if corrections or section_nn.get("correction_method") == "unknown"
-                else "none",
-                corrected_at=section_nn.get("corrected_at"),
-                intervals_corrected=len(corrections),
-            )
-            nn_intervals = NNIntervalsDataV2(
-                data=[[iv[0] - rows[0][0], iv[1], iv[2]] for iv in rows],
-                corrections=corrections,
-            )
-            warnings.append(
-                f"Section '{section_name}' using NN intervals sliced from '{nn_source}'"
-            )
-        else:
-            # Try raw RR fallback if provided
-            if raw_rr_fallback and section_name in raw_rr_fallback:
-                raw_rr_data = raw_rr_fallback[section_name]
-                if raw_rr_data:
-                    # Convert raw RR to NN format: [[timestamp_ms, nn_ms, was_corrected], ...]
-                    # raw_rr_data is expected to be [[timestamp_ms, rr_ms], ...]
-                    nn_data_from_raw = []
-                    for item in raw_rr_data:
-                        if len(item) >= 2:
-                            ts_ms = item[0]
-                            rr_ms = item[1]
-                            nn_data_from_raw.append(
-                                [ts_ms, rr_ms, False]
-                            )  # was_corrected=False
-                    if nn_data_from_raw:
-                        nn_intervals = NNIntervalsDataV2(
-                            data=nn_data_from_raw,
-                            corrections=[],  # No corrections for raw data
-                        )
-                        nn_source = "raw_rr_fallback"
-                        warnings.append(
-                            f"Section '{section_name}' using raw RR intervals (no artifact correction)"
-                        )
-
-            if not nn_source:
-                warnings.append(
-                    f"Section '{section_name}' has no NN intervals - analysis may use raw data"
-                )
-
         corrected_beats = [i for i, row in enumerate(nn_intervals.data) if row[2]]
         if not section_artifacts and corrected_beats:
             # The NN data proves there were artifacts, only their record is gone
@@ -1704,29 +1824,23 @@ def build_rrational_v2(
             )
 
         # Calculate quality
-        usable_beats = (
-            len(nn_intervals.data) if nn_intervals.data else validation.total_beat_count
-        )
-        usable_duration = validation.total_duration_s
-        # Subtract exclusion zone durations
-        for excl in section_exclusions:
-            try:
-                excl_start = dt.fromisoformat(excl.start_timestamp)
-                excl_end = dt.fromisoformat(excl.end_timestamp)
-                usable_duration -= (excl_end - excl_start).total_seconds()
-            except (ValueError, TypeError):
-                pass
-
-        # Recording gaps (VNS multi-file) inside this section: no data was
-        # recorded there, so subtract the part that overlaps the section.
-        section_gaps = []
-        for gap in all_gaps:
-            overlap_s = _overlap_seconds(
+        usable_beats = len(nn_intervals.data) if rows else validation.total_beat_count
+        # Time without usable data: exclusion zones and, for VNS recordings with
+        # several files, the gaps between them
+        section_gaps = [
+            gap
+            for gap in all_gaps
+            if _overlap_seconds(
                 gap.gap_start, gap.gap_end, section_start_ts, section_end_ts
             )
-            if overlap_s > 0:
-                section_gaps.append(gap)
-                usable_duration -= overlap_s
+            > 0
+        ]
+        usable_duration = validation.total_duration_s - _covered_seconds(
+            [(z.start_timestamp, z.end_timestamp) for z in section_exclusions]
+            + [(g.gap_start, g.gap_end) for g in section_gaps],
+            section_start_ts,
+            section_end_ts,
+        )
 
         # Recalculate artifact rate if we have beat count (rate may not be saved in file)
         if usable_beats > 0 and final_artifacts.count > 0:
@@ -1766,23 +1880,21 @@ def build_rrational_v2(
                     start_dt, end_dt, section_exclusions, section_gaps, section_name
                 )
 
-                # Update nn_count and indices for data segments
+                # Assign the intervals to the data segments by their time
+                data_segments = [g for g in analysis_segments if g.type == "data"]
+                times = [to_naive_utc(t) for t in row_times]
                 nn_idx = 0
-                for seg in analysis_segments:
-                    if seg.type == "data" and nn_intervals.data:
-                        # Estimate NN count based on duration proportion
-                        total_data_duration = sum(
-                            s.duration_s for s in analysis_segments if s.type == "data"
-                        )
-                        if total_data_duration > 0:
-                            seg.nn_count = int(
-                                len(nn_intervals.data)
-                                * seg.duration_s
-                                / total_data_duration
-                            )
-                            seg.nn_start_idx = nn_idx
-                            seg.nn_end_idx = nn_idx + seg.nn_count - 1
-                            nn_idx += seg.nn_count
+                for seg in data_segments:
+                    seg.nn_start_idx = nn_idx
+                    seg_end = to_naive_utc(dt.fromisoformat(seg.end_timestamp))
+                    while nn_idx < len(times) and (
+                        seg is data_segments[-1]
+                        or times[nn_idx] is None
+                        or times[nn_idx] <= seg_end
+                    ):
+                        nn_idx += 1
+                    seg.nn_count = nn_idx - seg.nn_start_idx
+                    seg.nn_end_idx = nn_idx - 1
             except (ValueError, TypeError):
                 pass
 
@@ -1934,7 +2046,7 @@ def calculate_analysis_segments(
             )
         )
 
-        current_start = brk["end"]
+        current_start = max(current_start, brk["end"])
 
     # Final data segment after last break
     if current_start < section_end_ts:

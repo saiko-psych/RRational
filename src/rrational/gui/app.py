@@ -3853,6 +3853,11 @@ def render_rr_plot_fragment(participant_id: str):
                                 f"vns_recording_gaps_{participant_id}"
                             ),
                             section_beats=section_beats,
+                            recording_timestamps=full_timestamps,
+                            # The zones on screen, also if not saved yet
+                            exclusion_zones=st.session_state.participant_events.get(
+                                participant_id, {}
+                            ).get("exclusion_zones"),
                         )
 
                     # Show warnings

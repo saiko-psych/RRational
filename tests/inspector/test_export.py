@@ -70,8 +70,8 @@ def test_build_v2_export_quality_uses_quigley_thresholds():
     data = _make_data(["rest"], beats_per_section=200)
     export = build_v2_export(data, participant_id="P")
     sec = export.sections["rest"]
-    # No preprocessing → rate 0.0 → "excellent"
-    assert sec.quality.grade == "excellent"
+    # No detection: the artifact rate is unknown, not zero
+    assert sec.quality.grade == "unknown"
     assert sec.quality.usable_beats == 200
     assert sec.quality.meets_time_domain_min is True
     # 200 < 300 beats → does not meet freq-domain minimum
@@ -177,3 +177,28 @@ def test_inspector_can_reload_its_own_export(tmp_path):
     assert section_names == {"pre", "stim", "post"}
     # Same total beat count (within rounding tolerance from int conversion)
     assert len(ds.data.t) > 0
+
+
+def test_exclusion_zones_are_applied(tmp_path):
+    """The file must hold the same beats as the inspector's own analysis."""
+    from rrational.inspector.exclusion_persistence import ExclusionZone
+
+    t = 1_700_000_000 + 0.8 * np.arange(400)
+    data = InspectorData(
+        t=t,
+        v=800.0 + np.arange(400) % 7,
+        sections=[SectionMeta("s", float(t[0]), float(t[-1]), 400)],
+    )
+    zone = ExclusionZone(start_t=float(t[100]), end_t=float(t[149]), reason="motion")
+    out = tmp_path / "P.rrational"
+    export_inspector_to_rrational(
+        data, out, participant_id="P", manual_added={120, 202}, exclusions=[zone]
+    )
+    section = load_rrational_v2(out).sections["s"]
+    assert len(section.nn_intervals.data) == section.quality.usable_beats == 350
+    assert section.final_artifacts.indices == [202]
+    assert [c["nn_idx"] for c in section.nn_intervals.corrections] == [152]
+    assert section.quality.usable_duration_s == pytest.approx(0.8 * (399 - 49))
+    assert [s.nn_count for s in section.analysis_segments] == [100, 0, 250]
+    z = section.exclusion_zones[0]
+    assert (z.start_beat_idx, z.end_beat_idx, z.reason) == (100, 149, "motion")

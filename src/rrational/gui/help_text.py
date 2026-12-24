@@ -532,7 +532,9 @@ This is useful for removing known artifacts, bathroom breaks, or other disruptio
 #### Effect on Analysis:
 
 When you run HRV analysis:
-1. All RR intervals **within exclusion zones are automatically removed**
+1. All RR intervals **within exclusion zones are automatically removed**.
+   For .rrational files this happens during the export, so **export again**
+   after you change a zone
 2. Analysis reports how many intervals were excluded (e.g., "Excluded 45 intervals from 2 zones")
 3. Remaining intervals are then cleaned and analyzed
 4. Timing validation excludes marked time (if "Exclude from duration" enabled)

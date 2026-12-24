@@ -30,6 +30,7 @@ from rrational.gui.help_text import ANALYSIS_HELP  # noqa: E402
 from rrational.gui.rrational_export import (  # noqa: E402
     find_rrational_files,
     load_rrational,
+    has_unapplied_exclusions,
     load_rrational_v2,
     get_rrational_version,
     RRATIONAL_VERSION_V2,
@@ -2062,6 +2063,7 @@ def _render_single_participant_analysis():
                                 pass
 
                         section_results = {}
+                        _warn_unapplied_exclusions(ready_data_v2, selected_v2_sections)
                         total_sections = len(selected_v2_sections)
                         nk = get_neurokit()
 
@@ -2274,6 +2276,9 @@ def _render_single_participant_analysis():
                                                 participant_id=pid,
                                             )
 
+                                            section_rr = _without_excluded(
+                                                section_rr, sec_data
+                                            )
                                             if section_rr:
                                                 # Clean RR intervals
                                                 cleaned_rr, stats = clean_rr_intervals(
@@ -3789,6 +3794,30 @@ def _find_rrational_v2_file(
     return None
 
 
+def _without_excluded(section_rr, section):
+    """Raw intervals of a section without its exported exclusion zones."""
+    zones = [
+        {"start": z.start_timestamp, "end": z.end_timestamp}
+        for z in section.exclusion_zones
+    ]
+    return filter_exclusion_zones(section_rr, zones)[0]
+
+
+def _warn_unapplied_exclusions(export_data, section_names, prefix="") -> None:
+    """Tell the user if a file still contains the beats of its exclusion zones."""
+    affected = [
+        name
+        for name in section_names
+        if name in export_data.sections
+        and has_unapplied_exclusions(export_data.sections[name])
+    ]
+    if affected:
+        st.warning(
+            f"{prefix}Exclusion zones are NOT applied to {', '.join(affected)}: the "
+            "file comes from an older version. Export it again in the Participants tab."
+        )
+
+
 def _load_nn_from_rrational_v2(
     file_path: str,
     section_name: str,
@@ -3810,6 +3839,7 @@ def _load_nn_from_rrational_v2(
         if section_name not in export_data.sections:
             return None, {"error": f"Section '{section_name}' not found in file"}
 
+        _warn_unapplied_exclusions(export_data, [section_name], f"{file_path}: ")
         section = export_data.sections[section_name]
         nn_data = section.nn_intervals.data
 
@@ -4043,6 +4073,8 @@ def _load_raw_section_data(
                 "error": "Could not extract section from raw data (check event markers)"
             }
 
+        section_rr = _without_excluded(section_rr, section)
+
         # Clean RR intervals
         cleaning_config = st.session_state.get("cleaning_config", {})
         cleaned_rr, stats = clean_rr_intervals(section_rr, cleaning_config)
@@ -4150,6 +4182,7 @@ def _run_group_analysis(
 
             # Extract NN data from already-loaded export (fast — no file I/O per section)
             available = []
+            _warn_unapplied_exclusions(export_data, sections, f"[{pid}] ")
             for section in sections:
                 update_progress(0, f"[{pid}] Loading {section}...")
 

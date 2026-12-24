@@ -530,6 +530,10 @@ In the Participants tab sidebar, click **"Export for Analysis"** to save a `.rra
 - Quality metrics per segment
 - Full audit trail (detection method, parameters, exclusion zones)
 
+Beats inside exclusion zones are left out of the file. Export again after you
+change a zone. Files from version 0.9.3 or earlier still contain these beats;
+the Analysis tab warns about them.
+
 ---
 
 ## Sidebar Reference
