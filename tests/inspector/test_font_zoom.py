@@ -68,9 +68,13 @@ pytest.importorskip("pytestqt")
 
 
 @pytest.fixture
-def mw(qtbot, tmp_path):
+def mw(qtbot, tmp_path, monkeypatch):
     from rrational.inspector import settings
     from rrational.inspector.main_window import MainWindow
+    from rrational.inspector.style import theme
+
+    # Global: the scale that one test ends with sized the next test's window
+    monkeypatch.setattr(theme, "_CURRENT_SCALE", 1.0)
 
     settings.enable_test_mode(tmp_path)
     w = MainWindow()

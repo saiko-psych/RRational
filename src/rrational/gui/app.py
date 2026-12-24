@@ -851,7 +851,11 @@ def save_section_results(
     """
     from datetime import datetime
 
-    from rrational.gui.persistence import save_artifact_corrections, save_nn_intervals
+    from rrational.gui.persistence import (
+        drop_removed_marks,
+        save_artifact_corrections,
+        save_nn_intervals,
+    )
 
     exclusions = exclusions or set()
     sections_results = artifact_data["sections_results"]
@@ -945,7 +949,7 @@ def save_section_results(
                     and sec_timestamps
                     and hasattr(sec_timestamps[0], "timestamp")
                 ):
-                    ts_ms = int((ts.timestamp() - sec_timestamps[0].timestamp()) * 1000)
+                    ts_ms = int((ts - sec_timestamps[0]).total_seconds() * 1000)
                 nn_intervals.append([ts_ms, round(rr_corr, 1), was_corrected])
                 if was_corrected:
                     corrections.append(
@@ -978,6 +982,7 @@ def save_section_results(
                 data_dir=data_dir,
                 project_path=project_path,
             )
+    drop_removed_marks(participant_id, manual_artifacts, data_dir, project_path)
     return len(sections_results)
 
 
@@ -1426,20 +1431,15 @@ def run_segmented_artifact_detection_at_gaps(
     segments = [(start, end) for start, end in segments if (end - start) >= 10]
 
     if not segments:
-        # All segments too small - return empty result
+        # All segments too small. No counts by type: nothing was checked.
         return {
             "artifact_indices": [],
             "artifact_timestamps": [],
             "artifact_rr": [],
             "total_artifacts": 0,
             "artifact_ratio": 0.0,
-            "by_type": {"ectopic": 0, "missed": 0, "extra": 0, "longshort": 0},
-            "indices_by_type": {
-                "ectopic": [],
-                "missed": [],
-                "extra": [],
-                "longshort": [],
-            },
+            "by_type": {},
+            "indices_by_type": {},
             "method": method,
             "segment_stats": [],
             "corrected_rr": rr_values,
@@ -3018,7 +3018,10 @@ def render_rr_plot_fragment(participant_id: str):
             ):
                 # Import datetime at the top of the save block for all paths
                 from datetime import datetime
-                from rrational.gui.persistence import save_nn_intervals
+                from rrational.gui.persistence import (
+                    drop_removed_marks,
+                    save_nn_intervals,
+                )
 
                 if newer_inspector_marks(
                     participant_id, data_dir_save, project_path_save
@@ -3076,6 +3079,12 @@ def render_rr_plot_fragment(participant_id: str):
                         segment_beats=segment_beats_save,
                         indices_by_type=indices_by_type_save,
                         segment_boundaries=artifact_data_save.get("segment_boundaries"),
+                    )
+                    drop_removed_marks(
+                        participant_id,
+                        manual_artifacts_save,
+                        data_dir_save,
+                        project_path_save,
                     )
 
                     # Also save corrected NN intervals if available
@@ -3183,8 +3192,7 @@ def render_rr_plot_fragment(participant_id: str):
                                 timestamps_for_nn[0], "timestamp"
                             ):
                                 ts_ms = int(
-                                    (ts.timestamp() - timestamps_for_nn[0].timestamp())
-                                    * 1000
+                                    (ts - timestamps_for_nn[0]).total_seconds() * 1000
                                 )
                             nn_intervals_data.append(
                                 [ts_ms, round(rr_corr, 1), was_corrected]
@@ -3283,10 +3291,7 @@ def render_rr_plot_fragment(participant_id: str):
                                             and hasattr(sec_timestamps[0], "timestamp")
                                         ):
                                             ts_ms = int(
-                                                (
-                                                    ts.timestamp()
-                                                    - sec_timestamps[0].timestamp()
-                                                )
+                                                (ts - sec_timestamps[0]).total_seconds()
                                                 * 1000
                                             )
                                         sec_nn_intervals.append(
@@ -3510,8 +3515,7 @@ def render_rr_plot_fragment(participant_id: str):
                                 and hasattr(sec_timestamps[0], "timestamp")
                             ):
                                 ts_ms = int(
-                                    (ts.timestamp() - sec_timestamps[0].timestamp())
-                                    * 1000
+                                    (ts - sec_timestamps[0]).total_seconds() * 1000
                                 )
                             nn_intervals.append(
                                 [ts_ms, round(rr_corr, 1), was_corrected]
@@ -3710,6 +3714,7 @@ def render_rr_plot_fragment(participant_id: str):
             from rrational.gui.persistence import (
                 load_section_validations,
                 get_processed_dir,
+                drop_removed_marks,
                 save_artifact_corrections,
                 save_nn_intervals,
             )
@@ -3804,6 +3809,12 @@ def render_rr_plot_fragment(participant_id: str):
                                 "segment_boundaries"
                             ),
                         )
+                        drop_removed_marks(
+                            participant_id,
+                            manual_artifacts_export,
+                            data_dir,
+                            project_path,
+                        )
 
                         # Save NN intervals if corrected_rr is available
                         timestamps_export = artifact_data_export.get(
@@ -3893,10 +3904,7 @@ def render_rr_plot_fragment(participant_id: str):
                                     timestamps_export[0], "timestamp"
                                 ):
                                     ts_ms = int(
-                                        (
-                                            ts.timestamp()
-                                            - timestamps_export[0].timestamp()
-                                        )
+                                        (ts - timestamps_export[0]).total_seconds()
                                         * 1000
                                     )
                                 nn_intervals_data_export.append(
@@ -5102,6 +5110,7 @@ def render_rr_plot_fragment(participant_id: str):
         elif run_new_detection or force_redetect:
             # User explicitly requested new detection - run it
             just_ran_detection = True
+            st.session_state.pop(f"unusable_records_{participant_id}", None)
             # Get scope settings
             scope_settings = st.session_state.get(
                 f"artifact_scope_settings_{participant_id}", {"scope": "full"}
@@ -5547,7 +5556,7 @@ def render_rr_plot_fragment(participant_id: str):
                         "by_type": all_by_type,
                         "indices_by_type": all_indices_by_type,
                         "corrected_rr": full_corrected_rr,  # Merged from all sections
-                        "corrected_timestamps": timestamps_list,  # Full recording timestamps for NN save
+                        "corrected_timestamps": list(original_timestamps),
                         "original_rr": rr_list,  # Full recording original RR for NN save
                     }
 
@@ -6030,6 +6039,16 @@ def render_rr_plot_fragment(participant_id: str):
             ]
             artifact_result["user_excluded_count"] = len(excluded_indices)
 
+        # Signal Inspection shows added-up RR intervals without the gaps. Saved
+        # intervals need the times of the recording.
+        nn_times = detected_result.get("corrected_timestamps")
+        if nn_times:
+            first = 0
+            if len(nn_times) < len(original_timestamps):
+                first = (detected_result.get("scope") or {}).get("offset", 0)
+            detected_result["corrected_timestamps"] = list(
+                original_timestamps[first : first + len(nn_times)]
+            )
         st.session_state[f"artifacts_{participant_id}"] = detected_result
 
         # Rerun after new detection to update Quick Save expander with new artifact data

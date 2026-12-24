@@ -480,7 +480,7 @@ def test_marks_on_an_opened_export_use_recording_beats(main_window, tmp_path):
     data = InspectorData(
         t=t, v=v, sections=[SectionMeta("s", float(t[100]), float(t[-1]), 300)]
     )
-    path = tmp_path / "P01.rrational"
+    path = pm.project_path / "P01.rrational"
     export_inspector_to_rrational(data, path, participant_id="P01")
     save_artifact_corrections(
         "P01",

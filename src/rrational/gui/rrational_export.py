@@ -1309,7 +1309,7 @@ def nn_matches_recording(name, nn, section_beats, timestamps) -> bool:
 
     Up to v0.9.3, long recordings were processed on thinned data (every Nth
     beat), and a section file could hold the intervals of another scope. Both
-    show in the time that the intervals span.
+    show in the number of intervals or in the time that they span.
     """
     rows = nn.get("intervals") or []
     if not rows or not timestamps:
@@ -1331,8 +1331,20 @@ def nn_matches_recording(name, nn, section_beats, timestamps) -> bool:
     span = (rows[-1][0] - rows[0][0]) / 1000
     if span == 0:
         return True  # saved without times
-    expected = (timestamps[last] - timestamps[offset]).total_seconds()
-    return abs(span - expected) <= 2.0
+    first, last = timestamps[offset], timestamps[last]
+    clock = (last - first).total_seconds()
+    if abs(span - clock) <= 2.0:
+        return True
+    # Up to v0.9.3, times are an hour off if the clock changed in between
+    if abs(span - (last.timestamp() - first.timestamp())) <= 2.0:
+        return True
+    # ... and Signal Inspection added up the intervals, without the gaps. Thinned
+    # data spans more time than its place in the recording, never less.
+    in_place = name == "_full"
+    if name in (section_beats or {}):
+        start, end = section_beats[name]
+        in_place = abs(offset - start) <= 5 and abs(offset + len(rows) - end) <= 5
+    return in_place and span <= 1.05 * clock
 
 
 # Scopes that can contain other sections, in order of preference

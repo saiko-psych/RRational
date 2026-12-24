@@ -353,8 +353,10 @@ def test_marks_reach_sections_that_are_not_detected_again(app, tmp_path):
     _by_key(at.button, "confirm_detection_").click().run(timeout=T)
     assert at.session_state[f"artifacts_{PID}"]["scope"]["type"] == "custom"
     at.run(timeout=T)  # the detection ended in a rerun with other widgets
+    raw = at.session_state[f"plot_data_{PID}"]["rr_values"]
     section = _export(at, tmp_path)
-    assert section.nn_intervals.data[500][2]
+    neighbours = (raw[A + 499] + raw[A + 501]) / 2
+    assert section.nn_intervals.data[500][1] == pytest.approx(neighbours, abs=0.1)
     assert "marks_changed" not in _shared(tmp_path)["late"]
 
 
