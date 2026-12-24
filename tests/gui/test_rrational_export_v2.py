@@ -298,3 +298,91 @@ def test_missing_artifact_record_is_not_reported_as_clean(project):
     assert section.final_artifacts.count == 30
     assert section.quality.grade == "poor"
     assert any("record is missing" in w for w in warnings)
+
+
+def _save_record(project, name, indices, **scope):
+    save_artifact_corrections(
+        PID,
+        [],
+        set(),
+        project_path=project,
+        algorithm_artifacts=indices,
+        algorithm_method="lipponen2019",
+        scope={"type": "section", "name": name, **scope},
+        section_key=name,
+    )
+
+
+def test_intervals_and_artifacts_come_from_the_same_detection(project):
+    """\"Apply to All Sections" saves intervals for a section, but no artifacts."""
+    _save_section(project, 20, 120)
+    _save_nn(project, "rest", 700, "2024-01-01T10:00:00", offset=20)
+    _save_nn(project, "measurement", 900, "2024-01-02T10:00:00", offset=0, flagged=[50])
+    _save_record(project, "measurement", [50], offset=0, length=200)
+    section, _ = _build(project)
+    assert section.final_artifacts.indices == [50]
+    assert section.nn_intervals.data[30][1:] == [900, True]
+    assert section.nn_correction.intervals_corrected == 1
+
+    # With a detection of its own, the section keeps both and the user is told
+    _save_record(project, "rest", [], offset=20, length=100)
+    section, warnings = _build(project)
+    assert section.nn_intervals.data[30][1:] == [700, False]
+    assert section.final_artifacts.count == 0
+    assert any("'measurement' is newer" in w for w in warnings)
+
+
+def test_segments_with_mixed_time_zones(project):
+    from datetime import datetime
+
+    _save_parent(project, "rest", 100)
+    save_section_validations(
+        PID,
+        "g",
+        {
+            "rest": _validation(
+                0, 100, "2024-01-01T10:00:00+00:00", "2024-01-01T10:05:00+00:00"
+            )
+        },
+        project_path=project,
+    )
+    gap = {
+        "gap_start": datetime(2024, 1, 1, 10, 2, 0),
+        "gap_end": datetime(2024, 1, 1, 10, 2, 30),
+        "gap_duration_s": 30.0,
+    }
+    section, _ = _build(project, recording_gaps=[gap])
+    assert [s.type for s in section.analysis_segments] == ["data", "gap", "data"]
+
+
+def test_intervals_that_do_not_fit_the_recording_are_not_used(project):
+    from datetime import datetime, timedelta
+
+    start = datetime(2024, 1, 1, 10)
+    times = [start + timedelta(milliseconds=800 * i) for i in range(400)]
+    known = {
+        "recording_timestamps": times,
+        "section_beats": {"rest": (20, 120)},
+        "raw_rr_fallback": {"rest": [[i * 800, 801] for i in range(100)]},
+    }
+    _save_section(project, 20, 120)
+
+    def value(**kwargs):
+        section, warnings = _build(project, **{**known, **kwargs})
+        rejected = any("do not fit the recording" in w for w in warnings)
+        assert len(section.nn_intervals.data) == 100
+        return section.nn_intervals.data[0][1], rejected
+
+    # Section file with the intervals of a wider scope (up to v0.9.3)
+    _save_nn(project, "rest", 700, "2024-01-01T10:00:00")
+    assert value() == (801, True)
+
+    # Every 2nd beat of the recording: right length for the section, wrong beats
+    rows = [[i * 1600, 700, False] for i in range(100)]
+    nn = {"corrected_at": "2024-01-01T10:00:00", "intervals": rows, "scope_offset": 20}
+    save_nn_intervals(PID, "rest", nn, project_path=project)
+    assert value() == (801, True)
+
+    nn["intervals"] = [[i * 800, 700, False] for i in range(100)]
+    save_nn_intervals(PID, "rest", nn, project_path=project)
+    assert value() == (700, False)

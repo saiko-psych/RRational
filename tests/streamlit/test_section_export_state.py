@@ -29,6 +29,9 @@ T = 180.0
 BOUNDS = {"early": (500, 2500), "late": (3000, 5000)}
 
 
+_settings = {"plot_options": {"show_artifacts": True}}
+
+
 def _by_key(widgets, prefix):
     return next(w for w in widgets if (w.key or "").startswith(prefix))
 
@@ -37,7 +40,7 @@ def _open(tmp_path):
     """A new session on the participant."""
     at = AppTest.from_file(str(APP_PATH), default_timeout=T)
     at.session_state["data_dir"] = str(tmp_path / "raw")
-    at.session_state["app_settings"] = {"plot_options": {"show_artifacts": True}}
+    at.session_state["app_settings"] = dict(_settings)
     at.run(timeout=T)
     at.session_state["active_page"] = "Participants"
     return at.run(timeout=T)
@@ -224,3 +227,101 @@ def test_restored_detection_respects_gaps_and_methods(monkeypatch):
     assert gui.section_beat_range(section, ts) is None
     section["end_event"]["timestamp"] = ts[6].isoformat() + "+02:00"
     assert gui.section_beat_range(section, ts) == (3, 7)
+
+
+def test_new_detection_without_findings_is_saved(app, tmp_path):
+    """Otherwise the export keeps the artifacts of the previous detection."""
+    _detect(app, "full")
+    before = _export(app, tmp_path)
+    assert before["late"].final_artifacts.count
+    _by_key(app.selectbox, "frag_artifact_method_").select("threshold").run(timeout=T)
+    _by_key(app.slider, "frag_artifact_thresh_").set_value(50).run(timeout=T)
+    _click(app, "run_artifact_detection_")
+    detection = app.session_state[f"artifacts_{PID}"]
+    assert detection["method"] == "threshold"
+    # Unmark what is left, so that this detection found nothing
+    app.session_state[f"artifacts_{PID}"] = {**detection, "artifact_indices": []}
+    section = _export(app, tmp_path)["late"]
+    assert section.final_artifacts.count == 0
+    assert section.artifact_detection.method == "threshold"
+    assert not any(row[2] for row in section.nn_intervals.data)
+
+
+def test_marks_outside_the_sections_survive(app, tmp_path):
+    _detect(app, "all_validated")
+    rr = app.session_state[f"plot_data_{PID}"]["rr_values"]
+    mark = {"original_idx": 50, "plot_idx": 50, "rr_value": rr[50], "source": "manual"}
+    app.session_state[f"manual_artifacts_{PID}"] = [mark]
+    app.session_state[f"artifact_exclusions_{PID}"] = {6000}
+    _export(app, tmp_path)
+
+    at = _open(tmp_path)
+    assert at.session_state[f"manual_artifacts_{PID}"] == [mark]
+    assert at.session_state[f"artifact_exclusions_{PID}"] == {6000}
+    files = _records(tmp_path)
+    assert _export(at, tmp_path)["early"].final_artifacts.indices
+    assert _records(tmp_path) == files  # no edit, nothing saved again
+    at.session_state[f"manual_artifacts_{PID}"] = [
+        mark,
+        {**mark, "original_idx": 600, "plot_idx": 600, "rr_value": rr[600]},
+    ]
+    _export(at, tmp_path)
+    at = _open(tmp_path)
+    assert len(at.session_state[f"manual_artifacts_{PID}"]) == 2
+
+
+@pytest.fixture
+def thinned_plot(monkeypatch):
+    """The demo recording is short, so thin its plot earlier than the default."""
+    monkeypatch.setitem(_settings, "plot_resolution", 2000)
+
+
+def test_thinned_plot_does_not_change_the_export(thinned_plot, app, tmp_path):
+    """From 10,000 beats the plot shows every Nth beat. Detection used those."""
+    plot = app.session_state[f"plot_data_{PID}"]
+    full = app.session_state[f"full_rr_data_{PID}"]
+    assert plot["display_step"] == 3
+    assert plot["n_displayed"] < len(plot["rr_values"]) / 2
+    assert list(plot["rr_values"]) == full["rr_values"]
+    found = _detect(app, "full")
+    sections = _export(app, tmp_path)
+    for name, (a, b) in BOUNDS.items():
+        rows = sections[name].nn_intervals.data
+        assert len(rows) == b + 1 - a
+        raw = full["rr_values"][a : b + 1]
+        assert [r[1] for r in rows if not r[2]] == [
+            x for x, r in zip(raw, rows) if not r[2]
+        ]
+        span = (full["timestamps"][b] - full["timestamps"][a]).total_seconds()
+        assert rows[-1][0] / 1000 == pytest.approx(span, abs=1)
+    at = _open(tmp_path)
+    assert (
+        at.session_state[f"artifacts_{PID}"]["artifact_indices"]
+        == found["artifact_indices"]
+    )
+
+
+def test_detection_saved_on_thinned_data_is_not_used(app, tmp_path):
+    """Files from v0.9.3: positions count every 2nd beat."""
+    full = app.session_state[f"full_rr_data_{PID}"]
+    rr, ts = full["rr_values"][::2], full["timestamps"][::2]
+    where = {"data_dir": str(tmp_path / "raw")}
+    beat = 1000  # of the recording, position 500 in the thinned data
+    mark = {"original_idx": beat, "plot_idx": beat // 2, "rr_value": rr[beat // 2]}
+    persistence.save_artifact_corrections(
+        PID, [mark], {7}, algorithm_artifacts=[7, 300], algorithm_method="x", **where
+    )
+    rows = [[int((t - ts[0]).total_seconds() * 1000), r, False] for t, r in zip(ts, rr)]
+    persistence.save_nn_intervals(
+        PID, "_full", {"corrected_at": "2025-01-01", "intervals": rows}, **where
+    )
+    at = _open(tmp_path)
+    assert any("does not fit this recording" in w.value for w in at.warning)
+    assert not at.session_state[f"artifacts_{PID}"].get("artifact_indices")
+    assert not at.session_state[f"artifact_exclusions_{PID}"]
+    # Marks also hold the beat of the recording
+    assert at.session_state[f"manual_artifacts_{PID}"][0]["plot_idx"] == beat
+    rows = _export(at, tmp_path)["early"].nn_intervals.data
+    a, b = BOUNDS["early"]
+    assert len(rows) == b + 1 - a
+    assert rows[beat - a][2]
