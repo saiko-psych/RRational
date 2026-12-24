@@ -325,3 +325,83 @@ def test_detection_saved_on_thinned_data_is_not_used(app, tmp_path):
     a, b = BOUNDS["early"]
     assert len(rows) == b + 1 - a
     assert rows[beat - a][2]
+
+
+@pytest.fixture
+def gap_in_recording(tmp_path_factory, monkeypatch):
+    """The demo recording with a pause of 60 s in the section "early"."""
+    demo = tmp_path_factory.mktemp("demo") / "hrv_logger"
+    shutil.copytree(DEMO, demo)
+    path = next(demo.glob(f"*_RR_{PID}.csv"))
+    header, *lines = path.read_text().splitlines()
+    column = [c.strip() for c in header.split(",")].index("since start")
+    for n, line in enumerate(lines[1500:], 1500):
+        cells = line.split(",")
+        cells[0] = _later(cells[0])
+        cells[column] = str(int(cells[column]) + 60000)
+        lines[n] = ",".join(cells)
+    path.write_text("\n".join([header, *lines]) + "\n")
+    monkeypatch.setattr(sys.modules[__name__], "DEMO", demo)
+
+
+def _later(text):
+    from datetime import datetime, timedelta
+
+    for pattern in ("%Y-%m-%d %H:%M:%S %z", "%Y-%m-%d %H:%M:%S"):
+        try:
+            time = datetime.strptime(text, pattern)
+        except ValueError:
+            continue
+        return (time + timedelta(seconds=60)).strftime(pattern)
+    raise AssertionError(text)
+
+
+def test_detection_in_signal_inspection_with_a_gap(gap_in_recording, app, tmp_path):
+    """This mode shows added-up RR intervals, but the files need real times."""
+    app.session_state[f"unusable_records_{PID}"] = ["old"]
+    _by_key(app.radio, "plot_mode_").set_value("Signal Inspection").run(timeout=T)
+    found = _detect(app, "full")["artifact_indices"]
+    assert f"unusable_records_{PID}" not in app.session_state
+    app.run(timeout=T)  # the detection ended in a rerun with other widgets
+    section = _export(app, tmp_path)["early"]
+    a, b = BOUNDS["early"]
+    assert section.final_artifacts.indices == [i for i in found if a <= i <= b]
+    assert any(r[2] for r in section.nn_intervals.data)
+    ts = app.session_state[f"full_rr_data_{PID}"]["timestamps"]
+    rows = _nn(tmp_path)["_full"]
+    assert rows[-1][0] / 1000 == pytest.approx((ts[-1] - ts[0]).total_seconds(), abs=1)
+    at = _open(tmp_path)
+    assert at.session_state[f"artifacts_{PID}"]["artifact_indices"] == found
+
+
+def test_a_removed_mark_does_not_come_back(app, tmp_path):
+    rr = app.session_state[f"plot_data_{PID}"]["rr_values"]
+    app.session_state[f"manual_artifacts_{PID}"] = [
+        {"original_idx": i, "plot_idx": i, "rr_value": rr[i], "source": "manual"}
+        for i in (50, 600)
+    ]
+    _detect(app, "all_validated")
+    _click(app, "sidebar_save_artifacts_")
+    assert 50 in {
+        m["original_idx"] for m in _records(tmp_path)["early"]["manual_artifacts"]
+    }
+    # Beat 50 is outside the sections, and kept in the record of "early"
+    persistence.drop_removed_marks(PID, [], data_dir=str(tmp_path / "raw"))
+    marks = {
+        name: {m["original_idx"] for m in r["manual_artifacts"]}
+        for name, r in _records(tmp_path).items()
+    }
+    assert marks == {"early": {600}, "late": set()}
+
+
+def test_segments_too_short_to_check_are_not_clean(monkeypatch):
+    from datetime import datetime, timedelta
+
+    monkeypatch.setattr(sys, "argv", ["app.py", "--test-mode"])
+    from rrational.gui import app as gui
+
+    ts = [datetime(2025, 1, 1) + timedelta(seconds=i) for i in range(48)]
+    result = gui.run_segmented_artifact_detection_at_gaps(
+        [800] * 48, ts, set(range(8, 48, 8)), method="lipponen2019"
+    )
+    assert not gui.found_nothing(result)

@@ -386,3 +386,37 @@ def test_intervals_that_do_not_fit_the_recording_are_not_used(project):
     nn["intervals"] = [[i * 800, 700, False] for i in range(100)]
     save_nn_intervals(PID, "rest", nn, project_path=project)
     assert value() == (700, False)
+
+
+def test_saved_intervals_with_other_times_still_match(monkeypatch):
+    """The place and number of the intervals count more than their times."""
+    import time
+    from datetime import datetime, timedelta
+
+    from rrational.gui.rrational_export import nn_matches_recording
+
+    monkeypatch.setenv("TZ", "Europe/Berlin")
+    time.tzset()
+    try:
+        start = datetime(2025, 3, 29, 23)  # summer time starts at 2:00
+        ts = [start + timedelta(seconds=i) for i in range(20000)]
+
+        def nn(offset, n, step=1000):
+            rows = [[i * step, 1000.0, False] for i in range(n)]
+            return {"scope_offset": offset, "intervals": rows}
+
+        night = {"night": (100, 19100)}
+        # Added-up intervals of a recording with a gap (Signal Inspection)
+        assert nn_matches_recording("night", nn(100, 19000, 990), night, ts)
+        assert nn_matches_recording("_full", nn(0, 20000, 990), {}, ts)
+        # Thinned data: every 2nd beat
+        assert not nn_matches_recording("night", nn(50, 9500, 2000), night, ts)
+        assert not nn_matches_recording("_full", nn(0, 10000, 2000), {}, ts)
+        # Position of the scope unknown: up to v0.9.3 an hour off
+        old = nn(100, 19000)
+        for i, row in enumerate(old["intervals"]):
+            row[0] = int((ts[100 + i].timestamp() - ts[100].timestamp()) * 1000)
+        assert nn_matches_recording("measurement", old, {}, ts)
+    finally:
+        monkeypatch.undo()
+        time.tzset()

@@ -1037,6 +1037,45 @@ def save_artifact_corrections(
     return artifact_file
 
 
+def drop_removed_marks(
+    participant_id: str,
+    marks: list[dict],
+    data_dir: str | None = None,
+    project_path: Path | None = None,
+) -> None:
+    """Remove marks that the user deleted from the records of other sections.
+
+    Marks outside all sections are kept in any record. Saving another section
+    would leave them there, and they would come back. A record's marks inside
+    its own section stay: its NN intervals were corrected with them.
+    """
+    folder = get_processed_dir(data_dir=data_dir, project_path=project_path)
+    artifact_file = folder / f"{participant_id}_artifacts.yml"
+    with open(artifact_file, "r", encoding="utf-8") as f:
+        data = yaml.safe_load(f) or {}
+    current = {m.get("original_idx") for m in marks}
+
+    def stays(mark, scope):
+        i, start, length = (
+            mark.get("original_idx"),
+            scope.get("offset", 0),
+            scope.get("length"),
+        )
+        # Without a length the positions are unknown (files up to v0.9.3)
+        return i in current or length is None or start <= i < start + length
+
+    changed = False
+    for record in (data.get("sections") or {}).values():
+        old = record.get("manual_artifacts") or []
+        kept = [m for m in old if stays(m, record.get("scope") or {})]
+        if kept != old:
+            record["manual_artifacts"] = kept
+            changed = True
+    if changed:
+        with open(artifact_file, "w", encoding="utf-8") as f:
+            yaml.safe_dump(data, f, default_flow_style=False, allow_unicode=True)
+
+
 def load_artifact_corrections(
     participant_id: str,
     data_dir: str | None = None,
