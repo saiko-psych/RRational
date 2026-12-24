@@ -13,6 +13,7 @@ Edit / Delete buttons) that auto-persists to ``{pid}_exclusions.yml``.
 
 from __future__ import annotations
 
+import html
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -669,6 +670,11 @@ class PreprocessingPanel(QWidget):
         if data is None or len(data.v) == 0:
             return
         result = detect_artifacts(data.v)
+        if result.error:
+            # Keep the previous state, a failure is not "0 artifacts"
+            self._summary.setText(f"<b>{html.escape(result.recommendation)}</b>")
+            self._main_window.statusBar().showMessage(result.recommendation, 8000)
+            return
         self._last_result = result
 
         # Push markers to the plot, then update summary text.
@@ -815,6 +821,8 @@ class PreprocessingPanel(QWidget):
 
         try:
             result = detect_artifacts(data.v)
+            if result.error:
+                raise RuntimeError(result.error)
         except Exception:
             # Batch must never crash on one bad recording — surface as a
             # "?" grade row so the user can still see the others.

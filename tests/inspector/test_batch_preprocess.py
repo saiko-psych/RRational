@@ -238,3 +238,24 @@ def test_quality_triage_dialog_activate_dataset_round_trip(main_window):
     dlg = main_window._latest_triage_dialog
     dlg.open_recording.emit("second.csv")
     assert main_window._datasets[main_window._active_idx].name == "second.csv"
+
+
+def test_failed_detection_is_not_a_clean_recording(main_window, monkeypatch):
+    """Neither the panel nor the batch may report or save "0 artifacts"."""
+    from rrational.cleaning import quality
+    from rrational.gui.persistence import load_artifact_corrections
+
+    ds = _synthetic_dataset("FAILS.csv")
+    main_window.add_dataset(ds)
+    main_window.set_active_dataset(0)
+    panel = main_window._browse_tab._preprocessing_panel
+
+    def broken(*args, **kwargs):
+        raise ValueError("simulated failure")
+
+    monkeypatch.setattr(quality, "interpolate_artifacts", broken)
+    panel._on_detect_clicked()
+    assert panel._last_result is None
+    assert "simulated failure" in panel._summary.text()
+    assert panel.process_single(ds, save_export=False).grade == "?"
+    assert load_artifact_corrections("FAILS", section_key="_full") is None

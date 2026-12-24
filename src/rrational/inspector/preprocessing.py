@@ -33,6 +33,9 @@ class PreprocessingResult:
     corrected_v: np.ndarray | None = None  # ms, same length as input
     grade: str = "unknown"  # excellent / good / moderate / poor
     recommendation: str = ""
+    error: str | None = (
+        None  # why the detection failed; the other fields are empty then
+    )
 
 
 # Quality grade boundaries — Quigley 2024 + NeuroKit2 conventions.
@@ -120,6 +123,17 @@ def detect_artifacts(v: np.ndarray) -> PreprocessingResult:
     result = detect_artifacts_fixpeaks(
         rr_values=[int(round(x)) for x in finite_v.tolist()],
     )
+
+    if result.get("error"):
+        return PreprocessingResult(
+            indices=np.array([], dtype=np.int64),
+            total=0,
+            rate=float("nan"),
+            corrected_v=None,
+            grade="unknown",
+            recommendation=f"Artifact detection failed: {result['error']}",
+            error=result["error"],
+        )
 
     # Map artifact indices (positions in the finite-only sub-array) back to
     # indices in the FULL array. ``detect_artifacts_fixpeaks`` now returns

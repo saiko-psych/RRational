@@ -266,6 +266,8 @@ def detect_artifacts_fixpeaks(rr_values: list[int], sampling_rate: int = 1000) -
               happen to interpolate to themselves.
             - corrected_rr: list of in-place interpolated RR values
             - correction_applied: bool
+            - error: why the detection failed, or None. Without this, a failure
+              would look like a recording without artifacts.
     """
     nk, available = _get_neurokit()
     empty = {
@@ -275,10 +277,13 @@ def detect_artifacts_fixpeaks(rr_values: list[int], sampling_rate: int = 1000) -
         "artifact_indices": [],
         "corrected_rr": rr_values,
         "correction_applied": False,
+        "error": None,
     }
 
-    if not available or len(rr_values) < 10:
+    if len(rr_values) < 10:
         return empty
+    if not available:
+        return {**empty, "error": "NeuroKit2 is not available"}
 
     try:
         rr_array = np.array(rr_values, dtype=float)
@@ -334,9 +339,10 @@ def detect_artifacts_fixpeaks(rr_values: list[int], sampling_rate: int = 1000) -
             "artifact_indices": sorted(artifact_indices),
             "corrected_rr": corrected_rr,
             "correction_applied": total_artifacts > 0,
+            "error": None,
         }
-    except Exception:
-        return empty
+    except Exception as e:
+        return {**empty, "error": f"{type(e).__name__}: {e}"}
 
 
 def filter_exclusion_zones(

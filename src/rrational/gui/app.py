@@ -958,6 +958,7 @@ def cached_artifact_detection(
             interpolate_artifacts,
         )
 
+        detection_warning = None
         # Initialize diagnostic_bytes for all methods (only kubios/lipponen will populate it)
         diagnostic_bytes = None
 
@@ -986,20 +987,7 @@ def cached_artifact_detection(
             # Segmented Lipponen/Kubios - process long recordings in chunks for better sensitivity
             # Lipponen2019 uses NeuroKit2's Kubios method (Lipponen & Tarvainen, 2019)
             if get_neurokit() is None:
-                return {
-                    "artifact_indices": [],
-                    "artifact_timestamps": [],
-                    "artifact_rr": [],
-                    "total_artifacts": 0,
-                    "artifact_ratio": 0.0,
-                    "by_type": {},
-                    "indices_by_type": {},
-                    "method": method,
-                    "segment_stats": [],
-                    "corrected_rr": rr_list,
-                    "corrected_timestamps": timestamps_list,
-                    "original_rr": rr_list,
-                }
+                raise RuntimeError("NeuroKit2 is not available")
 
             from rrational.gui.segmentation import (
                 generate_segments,
@@ -1030,6 +1018,7 @@ def cached_artifact_detection(
                 "longshort": set(),
             }
             segment_stats = []  # Track per-segment artifact percentages
+            window_errors = []
 
             for seg in time_segments:
                 segment_rr = rr_array[seg.beat_start : seg.beat_end]
@@ -1067,8 +1056,8 @@ def cached_artifact_detection(
 
                     segment_artifacts = len(segment_artifact_indices)
 
-                except Exception:
-                    pass
+                except Exception as e:
+                    window_errors.append(e)
 
                 # Update segment with artifact info
                 seg.artifact_count = segment_artifacts
@@ -1096,6 +1085,15 @@ def cached_artifact_detection(
                     }
                 )
 
+            if window_errors:
+                n_windows = len(segment_stats)
+                if len(window_errors) == n_windows:
+                    raise window_errors[0]
+                detection_warning = (
+                    f"{len(window_errors)} of {n_windows} windows could not be "
+                    f"checked for artifacts ({window_errors[0]})"
+                )
+
             artifact_indices = sorted(artifact_indices_set)
             # Convert indices_by_type sets to sorted lists
             indices_by_type = {k: sorted(v) for k, v in indices_by_type.items()}
@@ -1108,20 +1106,7 @@ def cached_artifact_detection(
         elif method in ("kubios", "lipponen2019"):
             # Single-pass Lipponen/Kubios method (Lipponen & Tarvainen, 2019)
             if get_neurokit() is None:
-                return {
-                    "artifact_indices": [],
-                    "artifact_timestamps": [],
-                    "artifact_rr": [],
-                    "total_artifacts": 0,
-                    "artifact_ratio": 0.0,
-                    "by_type": {},
-                    "indices_by_type": {},
-                    "method": method,
-                    "segment_stats": [],
-                    "corrected_rr": rr_list,
-                    "corrected_timestamps": timestamps_list,
-                    "original_rr": rr_list,
-                }
+                raise RuntimeError("NeuroKit2 is not available")
 
             import io
             import matplotlib
@@ -1239,9 +1224,12 @@ def cached_artifact_detection(
             "original_rr": rr_list,
             "diagnostic_bytes": diagnostic_bytes,
             "window_s": window_s,
+            "warning": detection_warning,
         }
-    except Exception:
+    except Exception as e:
         return {
+            # The caller must not treat this as a recording without artifacts
+            "error": f"{type(e).__name__}: {e}",
             "artifact_indices": [],
             "artifact_timestamps": [],
             "artifact_rr": [],
@@ -1344,6 +1332,7 @@ def run_segmented_artifact_detection_at_gaps(
     all_segment_stats = []  # Lipponen method's internal segment stats
     gap_segment_stats = []  # Per-gap-segment summary stats
     all_corrected_rr = list(rr_values)  # Start with original values
+    problems = {"error": None, "warning": None}
 
     for seg_idx, (seg_start, seg_end) in enumerate(segments):
         # Extract segment data
@@ -1359,6 +1348,9 @@ def run_segmented_artifact_detection_at_gaps(
             segment_beats=segment_beats,
             window_s=window_s,
         )
+
+        for kind in problems:
+            problems[kind] = problems[kind] or seg_result.get(kind)
 
         # Map indices back to original coordinates
         seg_artifact_indices = [
@@ -1434,6 +1426,7 @@ def run_segmented_artifact_detection_at_gaps(
         "gap_segments": segments,
         "segment_boundaries": sorted(gap_adjacent_indices),
         "independent_segment_analysis": True,  # Flag that this used true segment analysis
+        **problems,
     }
 
 
@@ -4927,6 +4920,14 @@ def render_rr_plot_fragment(participant_id: str):
     manual_artifact_key = f"manual_artifacts_{participant_id}"
     manual_artifacts = st.session_state.get(manual_artifact_key, [])
 
+    problem = st.session_state.get(f"artifact_problem_{participant_id}")
+    if problem and problem[0] == "error":
+        st.error(
+            f"**Artifact detection failed**, nothing was changed or saved. {problem[1]}"
+        )
+    elif problem:
+        st.warning(f"**Artifact detection is incomplete:** {problem[1]}")
+
     # Artifact detection (threshold or Kubios method)
     if show_artifacts:
         # Check if we should use saved artifacts or run new detection
@@ -5365,8 +5366,18 @@ def render_rr_plot_fragment(participant_id: str):
                             global_indices = [i + sec_offset for i in local_indices]
                             all_indices_by_type[artifact_type].extend(global_indices)
 
+                    problems = {
+                        kind: "; ".join(
+                            f"{name}: {result[kind]}"
+                            for name, result in all_sections_results.items()
+                            if result.get(kind)
+                        )
+                        for kind in ("error", "warning")
+                    }
+
                     # Build merged artifact_result for display
                     artifact_result = {
+                        **problems,
                         "artifact_indices": sorted(set(all_artifact_indices)),
                         "artifact_timestamps": all_artifact_timestamps,
                         "artifact_rr": all_artifact_rr,
@@ -5641,6 +5652,17 @@ def render_rr_plot_fragment(participant_id: str):
                         st.info(
                             f"Diagnostic plots not available for method '{artifact_method}' (only Lipponen/Kubios methods)"
                         )
+
+            problem = artifact_result.get("error") or artifact_result.get("warning")
+            st.session_state[f"artifact_problem_{participant_id}"] = problem and (
+                "error" if artifact_result.get("error") else "warning",
+                problem,
+            )
+            if artifact_result.get("error"):
+                # Keep the previous artifacts, a failure is not "0 artifacts"
+                saved_artifact_data.pop("force_redetect", None)
+                st.session_state[detect_new_key] = False
+                st.rerun()
 
             # Clear the force_redetect flag
             if force_redetect and f"artifacts_{participant_id}" in st.session_state:

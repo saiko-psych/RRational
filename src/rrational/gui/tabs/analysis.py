@@ -3125,6 +3125,11 @@ def _render_single_participant_analysis():
                                 if apply_artifact_correction:
                                     st.write("    Applying artifact correction...")
                                     artifact_result = detect_artifacts_fixpeaks(rr_ms)
+                                    if artifact_result["error"]:
+                                        st.error(
+                                            f"    Artifact detection failed, {section_name} "
+                                            f"is NOT corrected: {artifact_result['error']}"
+                                        )
                                     if artifact_result["correction_applied"]:
                                         rr_ms = artifact_result["corrected_rr"]
                                         artifact_info = artifact_result
