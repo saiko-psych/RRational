@@ -22,7 +22,7 @@ Kubios offers three beat correction modes:
 
 | Kubios setting | What RRational matches |
 |----------------|------------------------|
-| `none (0.3)` | Leave `nn_correction.method` empty in your .rrational file |
+| `none (0.3)` | No artifact correction; `nn_correction.method` is `none` in your .rrational file |
 | `Automatic correction (0.3)` | Use the Kubios-style correction in RRational (Participants tab → "Apply NN correction") |
 | `Threshold-based` | Not directly supported — use Automatic instead |
 
@@ -35,6 +35,19 @@ nn_correction:
   intervals_corrected: 2
 ```
 
+`method` names what was actually done:
+
+| Value | Meaning |
+|-------|---------|
+| `kubios` | Detection after Lipponen & Tarvainen (2019), artifacts replaced by linear interpolation |
+| `threshold` | Detection with the Malik ratio threshold (see `artifact_detection.threshold_pct`), same interpolation. Not comparable to Kubios |
+| `manual` | Only beats marked by hand were corrected, no detection was run |
+| `none` | No interval was changed |
+| `unknown` | The detection method was not recorded |
+
+Files saved by the Streamlit app up to v0.9.3 say `kubios` for every method. There,
+check `artifact_detection.method` in the same section, or export again.
+
 If `method` is `none`, RRational will compute HRV on raw RR intervals — matching
 the Kubios "none" beat correction mode.
 
@@ -44,8 +57,8 @@ In the Analysis tab, the new **"Frequency-domain pipeline"** dropdown appears
 under each analysis mode (Group Analysis, Sequence Comparison).
 
 Choose:
-- **"NeuroKit2 default"** for new projects (normalized PSD, NK2 reference)
-- **"Kubios-compatible"** when you want absolute ms² and Kubios cross-comparison
+- **"NeuroKit2"** for new projects (absolute ms², NK2 spectral settings)
+- **"Kubios-compatible"** when you want to compare with Kubios (absolute ms², Kubios spectral settings)
 
 The setting persists in your session and applies to all subsequent analyses
 until you change it.
@@ -170,6 +183,8 @@ Common causes of remaining discrepancies (in order of likelihood):
 - Existing cached `group_analysis_results.yml` files were computed with whichever
   `freq_method` was active at the time. Re-run the analysis after switching
   modes to refresh cached values.
+- LF, HF, VLF and TP computed with the `neurokit` pipeline up to v0.9.3 were
+  normalized although labelled ms². Do not mix them with newer values.
 - The Participants tab's PSD plot uses a separate computation
   (see `analysis_plots.py`). It does not yet honor the `freq_method` setting —
   this affects only the displayed graph, not the metrics in the tables.

@@ -49,7 +49,9 @@ def main_window(qtbot, synthetic_inspector_data):
     win.load_data(synthetic_inspector_data)
 
     win.show()
-    qtbot.waitExposed(win)
+    # Shortcuts only fire in the active window
+    with qtbot.waitActive(win):
+        win.activateWindow()
     return win
 
 

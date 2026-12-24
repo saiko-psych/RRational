@@ -42,7 +42,9 @@ def main_window(qtbot, synthetic_inspector_data):
     win.load_data(synthetic_inspector_data)
 
     win.show()
-    qtbot.waitExposed(win)
+    # Shortcuts only fire in the active window
+    with qtbot.waitActive(win):
+        win.activateWindow()
     return win
 
 
@@ -203,3 +205,20 @@ def test_toolbar_fit_all_button(main_window, synthetic_inspector_data):
     xmin, xmax = _x_range(main_window)
     data = synthetic_inspector_data
     assert (xmax - xmin) == pytest.approx(data.t_end - data.t_start, rel=0.05)
+
+
+def test_first_run_walkthrough_stays_closed_in_test_mode(qtbot, monkeypatch):
+    """It took the focus from the main window, so no shortcut fired.
+
+    Only visible on a machine that never closed the walkthrough, such as CI.
+    """
+    from rrational.inspector import onboarding
+    from rrational.inspector.main_window import MainWindow
+
+    monkeypatch.setattr(onboarding, "is_onboarded", lambda: False)
+    win = MainWindow()
+    win.test_mode = True
+    qtbot.addWidget(win)
+    win.show()
+    qtbot.wait(50)
+    assert getattr(win, "_walkthrough_dlg", None) is None

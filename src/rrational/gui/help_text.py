@@ -662,7 +662,7 @@ Higher HRV generally indicates better cardiovascular health and autonomic functi
 **Frequency Domain:**
 - **HF (High Frequency)**: 0.15-0.4 Hz - parasympathetic activity
 - **LF (Low Frequency)**: 0.04-0.15 Hz - mixed sympathetic/parasympathetic
-- **LF/HF Ratio**: Sympathetic/parasympathetic balance
+- **LF/HF Ratio**: LF divided by HF power - not a measure of sympathovagal balance (Quigley et al. 2024)
 
 ---
 

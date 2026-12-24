@@ -264,6 +264,9 @@ class MainWindow(QMainWindow):
             if not is_onboarded():
 
                 def _show_walkthrough() -> None:
+                    # Tests set test_mode after construction, so check again
+                    if self.test_mode:
+                        return
                     dlg = WalkthroughDialog(self, self)
                     self._walkthrough_dlg = dlg  # keep ref alive
 

@@ -22,7 +22,12 @@ from rrational.analysis.hrv_metrics import (
 
 class TestMetricCatalog:
     def test_all_categories_present(self):
-        assert set(HRV_METRICS_CATALOG.keys()) == {"time_basic", "time_extended", "frequency", "nonlinear"}
+        assert set(HRV_METRICS_CATALOG.keys()) == {
+            "time_basic",
+            "time_extended",
+            "frequency",
+            "nonlinear",
+        }
 
     def test_all_metrics_flattened(self):
         total = sum(len(cat) for cat in HRV_METRICS_CATALOG.values())
@@ -34,6 +39,10 @@ class TestMetricCatalog:
     def test_reference_values_have_required_keys(self):
         for name, ref in HRV_REFERENCE_VALUES.items():
             assert "low" in ref and "normal" in ref and "high" in ref
+
+    def test_lf_hf_is_not_graded(self):
+        """LF/HF is no index of sympathovagal balance, so no "good"/"poor" bands."""
+        assert "LF_HF" not in HRV_REFERENCE_VALUES
 
     def test_get_metric_info_known(self):
         info = get_metric_info("RMSSD")
@@ -100,9 +109,15 @@ class TestWindowGeneration:
 class TestParticipantSectionResult:
     def test_creation(self):
         r = ParticipantSectionResult(
-            participant_id="001", group="A", section_name="rest",
-            n_beats=500, duration_s=400.0, quality_grade="good",
-            artifact_rate=0.01, hrv_metrics={"RMSSD": 42.0},
-            hrv_std=None, n_windows=1,
+            participant_id="001",
+            group="A",
+            section_name="rest",
+            n_beats=500,
+            duration_s=400.0,
+            quality_grade="good",
+            artifact_rate=0.01,
+            hrv_metrics={"RMSSD": 42.0},
+            hrv_std=None,
+            n_windows=1,
         )
         assert r.data_source == "NN"

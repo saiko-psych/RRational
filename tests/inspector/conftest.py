@@ -8,6 +8,7 @@ itself — on Linux CI the offscreen QPA platform is selected via
 
 from __future__ import annotations
 
+import gc
 from datetime import datetime
 
 import numpy as np
@@ -47,6 +48,23 @@ def _isolate_color_scheme_dir(tmp_path):
     csp.set_color_scheme_config_dir(tmp_path)
     yield
     csp.set_color_scheme_config_dir(None)
+
+
+@pytest.fixture(autouse=True)
+def _delete_closed_windows():
+    """Really delete the windows a test has closed.
+
+    pytest-qt closes widgets with ``deleteLater()``, which only takes effect in
+    a running event loop, so every MainWindow (~1400 widgets) stayed alive until
+    the end of the run. Memory grew with each test, and every theme change
+    restyled all old windows as well (test_font_zoom took minutes).
+    """
+    yield
+    from qtpy.QtCore import QCoreApplication, QEvent
+
+    if QCoreApplication.instance() is not None:
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        gc.collect()
 
 
 # Anchor timestamp used by every synthetic fixture so tests don't drift

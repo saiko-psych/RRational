@@ -55,7 +55,7 @@ from rrational.analysis.hrv_compute import (  # noqa: E402
     results_to_wide_df as _results_to_wide_df,
     calculate_group_stats as _calculate_group_stats,
     FREQ_METHOD_NEUROKIT,
-    _hrv_frequency_kwargs,
+    hrv_frequency_frame,
 )
 
 
@@ -65,18 +65,12 @@ def _current_freq_method() -> str:
 
 
 def _hrv_freq(peaks):
-    """Compute NK2 HRV frequency metrics honoring the configured freq_method."""
-    nk = get_neurokit()
-    return nk.hrv_frequency(
-        peaks,
-        sampling_rate=1000,
-        show=False,
-        **_hrv_frequency_kwargs(_current_freq_method()),
-    )
+    """Compute HRV frequency metrics with the configured freq_method."""
+    return hrv_frequency_frame(peaks, _current_freq_method())
 
 
 _FREQ_METHOD_LABELS = {
-    "neurokit": "NeuroKit2 default (normalized PSD, 100 Hz interpolation)",
+    "neurokit": "NeuroKit2 (absolute ms², 100 Hz interpolation)",
     "kubios": "Kubios-compatible (absolute ms², 4 Hz interpolation, 180 s Welch)",
 }
 
@@ -95,8 +89,8 @@ def _render_freq_method_selector(key_suffix: str = ""):
         format_func=lambda x: _FREQ_METHOD_LABELS[x],
         key=key,
         help=(
-            "Choose how LF, HF, VLF, LF/HF and TP are computed. NeuroKit2 default uses "
-            "normalized PSD (relative scale). Kubios mode returns absolute ms² values, "
+            "Choose how LF, HF, VLF, LF/HF and TP are computed. Both return "
+            "absolute power in ms². Kubios mode adds Kubios' detrending and window and "
             "matches Kubios HRV Scientific within ±5–9% on validated data."
         ),
     )
@@ -107,15 +101,14 @@ def _render_freq_method_selector(key_suffix: str = ""):
     with st.expander("ℹ️ When should I use Kubios-compatible mode?", expanded=False):
         st.markdown(
             """
-**Use NeuroKit2 default (recommended for new projects)** when you:
+**Use NeuroKit2 (recommended for new projects)** when you:
 
-- Start a new study and want NeuroKit2's standard normalized PSD output
+- Start a new study and want NeuroKit2's standard spectral settings
 - Compare results across other NK2-based tools (BioSPPy, pyHRV)
 - Don't need direct cross-comparison with Kubios
 
 **Use Kubios-compatible mode** when you:
 
-- Want LF / HF / VLF in absolute **ms²** units (international standard for publication)
 - Need to cross-validate or replicate Kubios HRV Scientific output
 - Are writing a paper that references Kubios values from prior studies
 - Want Tarvainen et al. 2002 Smoothness Priors detrending (λ=500) applied before PSD
@@ -247,10 +240,10 @@ Different frequency bands reflect different physiological mechanisms.
   - Primarily parasympathetic (vagal) activity
   - Respiratory sinus arrhythmia
 
-**LF/HF Ratio interpretation:**
-- <1.0: Parasympathetic dominant
-- 1.0-2.0: Balanced autonomic activity
-- >2.0: Sympathetic dominant
+**LF/HF Ratio:**
+- Included for comparison with older studies
+- Not a measure of sympathovagal balance: LF reflects sympathetic and
+  parasympathetic activity as well as the baroreflex (Billman 2013, Quigley et al. 2024)
         """,
         "references": [
             (
@@ -506,31 +499,15 @@ def display_hrv_metrics_professional(
         )
 
     with col3:
-        lf_hf_ref = HRV_REFERENCE_VALUES["LF_HF"]
-        if lf_hf < lf_hf_ref["low"]:
-            lfhf_delta = "PNS dominant"
-        elif lf_hf < lf_hf_ref["high"]:
-            lfhf_delta = "Balanced"
-        else:
-            lfhf_delta = "SNS dominant"
         st.metric(
             "LF/HF Ratio",
             f"{lf_hf:.2f}",
-            delta=lfhf_delta,
-            delta_color="off",
-            help="Sympathovagal balance. <0.5: PNS dominant, 0.5–3.0: Balanced, >3.0: SNS dominant",
+            help=(
+                "LF power divided by HF power. Not a measure of sympathovagal "
+                "balance (Billman 2013, Quigley et al. 2024). For parasympathetic "
+                "activity use RMSSD or HF."
+            ),
         )
-
-    # Autonomic balance indicator using progress bar
-    st.caption("Autonomic Balance")
-    balance_col1, balance_col2, balance_col3 = st.columns([1, 3, 1])
-    with balance_col1:
-        st.caption("PNS")
-    with balance_col2:
-        # Use HF percentage as indicator (higher = more parasympathetic)
-        st.progress(min(1.0, hf_pct / 100))
-    with balance_col3:
-        st.caption("SNS")
 
 
 def create_hrv_metrics_card(

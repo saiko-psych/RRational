@@ -64,24 +64,28 @@ def _warn_time_domain_underpowered(
     )
 
 
-def _hrv_frequency_kwargs(freq_method: str) -> dict:
-    """Kwargs forwarded to NK2 nk.hrv_frequency for the requested method.
+def _smoothness_priors_detrend(signal: np.ndarray, lam: float) -> np.ndarray:
+    """Smoothness Priors detrending (Tarvainen et al. 2002).
 
-    For FREQ_METHOD_KUBIOS we still use NK2 for the high-level interface (band
-    extraction) but ALSO call _compute_kubios_frequency_powers as a more
-    accurate replacement when freq_method == KUBIOS. The kwargs returned here
-    align NK2's defaults as close as possible to Kubios.
+    Solves ``(I + lam² D2'D2) trend = signal`` with a banded solver.
+    ``nk.signal_detrend(method="tarvainen2002")`` (0.2.12) is not used because it
+    truncates the last rows of D2, which leaves the raw RR level at the end of
+    the signal, and inverts the full N x N matrix (over 8 GB for one hour at 4 Hz).
     """
-    if freq_method == FREQ_METHOD_KUBIOS:
-        return {
-            "normalize": False,
-            "interpolation_rate": int(KUBIOS_INTERP_FS),
-            "psd_method": "welch",
-            "vlf": KUBIOS_BAND_VLF,
-            "lf": KUBIOS_BAND_LF,
-            "hf": KUBIOS_BAND_HF,
-        }
-    return {}
+    from scipy.linalg import solveh_banded
+
+    n = len(signal)
+    if n < 3:
+        return signal - signal
+    # Upper bands of the symmetric matrix D2'D2 (D2 = second differences)
+    second_diff = np.array([1.0, -2.0, 1.0])
+    bands = np.zeros((3, n))
+    for i in range(3):
+        for j in range(i, 3):
+            bands[2 - (j - i), j : n - 2 + j] += second_diff[i] * second_diff[j]
+    bands *= lam**2
+    bands[2] += 1.0
+    return signal - solveh_banded(bands, signal)
 
 
 def _compute_kubios_frequency_powers(
@@ -102,7 +106,6 @@ def _compute_kubios_frequency_powers(
     Returns dict with VLF, LF, HF, TP (ms^2) and LF_HF ratio. Raises ValueError
     when input is too short to interpolate.
     """
-    nk = _get_neurokit()
     from scipy.interpolate import CubicSpline
     from scipy import signal as sig
 
@@ -116,9 +119,7 @@ def _compute_kubios_frequency_powers(
     cs = CubicSpline(t_rr, rr)
     rr_uniform = cs(t_uniform)
 
-    rr_detrended = nk.signal_detrend(
-        rr_uniform, method="tarvainen2002", regularization=lam
-    )
+    rr_detrended = _smoothness_priors_detrend(rr_uniform, lam)
 
     nperseg = min(int(welch_window_s * fs), len(rr_detrended))
     noverlap = int(nperseg * overlap_frac)
@@ -183,6 +184,39 @@ def _compute_kubios_frequency_powers(
     }
 
 
+def hrv_frequency_frame(peaks, freq_method: str) -> pd.DataFrame:
+    """Frequency-domain HRV as a one-row frame with NeuroKit2 column names.
+
+    ``peaks`` are peak positions in ms (``intervals_to_peaks`` at 1000 Hz).
+    ``HRV_LFn``/``HRV_HFn`` follow NeuroKit2 (fraction of total power) for both
+    methods. The Kubios method returns NaN when the data is too short.
+    """
+    if freq_method != FREQ_METHOD_KUBIOS:
+        # NK2's default normalize=True divides the PSD by its maximum, so the
+        # band powers would be neither ms² nor comparable between recordings.
+        return _get_neurokit().hrv_frequency(
+            peaks, sampling_rate=1000, show=False, normalize=False
+        )
+
+    try:
+        powers = _compute_kubios_frequency_powers(np.diff(peaks))
+    except ValueError:  # too few intervals
+        powers = dict.fromkeys(("VLF", "LF", "HF", "TP", "LF_HF"), np.nan)
+    tp = powers["TP"] or np.nan
+    return pd.DataFrame(
+        {
+            "HRV_VLF": [powers["VLF"]],
+            "HRV_LF": [powers["LF"]],
+            "HRV_HF": [powers["HF"]],
+            "HRV_TP": [powers["TP"]],
+            "HRV_LFHF": [powers["LF_HF"]],
+            "HRV_LFn": [powers["LF"] / tp],
+            "HRV_HFn": [powers["HF"] / tp],
+            "HRV_LnHF": [np.log(powers["HF"] or np.nan)],
+        }
+    )
+
+
 def calculate_hrv_metrics(
     nn_ms_list: list[float],
     use_windows: bool = True,
@@ -204,7 +238,7 @@ def calculate_hrv_metrics(
         window_s: Window duration in seconds (time-based).
         segments: Pre-computed Segment objects from artifact detection.
         freq_method: Frequency-domain pipeline. "neurokit" uses NK2 defaults
-            (normalized PSD, 100 Hz interpolation). "kubios" matches Kubios
+            with absolute power (ms², 100 Hz interpolation). "kubios" matches Kubios
             HRV Scientific (absolute ms², 4 Hz interpolation, bands
             VLF 0.0033-0.04, LF 0.04-0.15, HF 0.15-0.40 Hz). The VLF
             lower bound deliberately excludes the ULF band per Task Force
@@ -219,7 +253,6 @@ def calculate_hrv_metrics(
         )
 
     nk = _get_neurokit()
-    freq_kwargs = _hrv_frequency_kwargs(freq_method)
 
     if selected_metrics is None:
         selected_metrics = HRV_METRIC_PRESETS["Basic"]["metrics"]
@@ -270,9 +303,7 @@ def calculate_hrv_metrics(
                     for m in selected_set & frequency:
                         result[m] = powers.get(m)
                 else:
-                    hrv_freq = nk.hrv_frequency(
-                        peaks, sampling_rate=1000, show=False, **freq_kwargs
-                    )
+                    hrv_freq = hrv_frequency_frame(peaks, freq_method)
                     for m in selected_set & frequency:
                         if m == "LF_HF":
                             result["LF_HF"] = hrv_freq.get("HRV_LFHF", [None])[0]

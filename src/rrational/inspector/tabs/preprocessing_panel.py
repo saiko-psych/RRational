@@ -943,12 +943,31 @@ class PreprocessingPanel(QWidget):
             return None
         out_path = out_dir / f"{pid}.rrational"
         try:
+            # Batch runs keep the marks saved earlier for this recording
+            from rrational.gui.persistence import load_artifact_corrections
+
+            saved = (
+                load_artifact_corrections(
+                    pid,
+                    project_path=proj.project_path if proj is not None else None,
+                    section_key="_full",
+                )
+                or {}
+            )
             export_inspector_to_rrational(
                 ds.data,
                 out_path,
                 participant_id=pid,
                 preprocessing=result,
                 source_path=ds.path,
+                manual_added={
+                    int(m["original_idx"])
+                    for m in saved.get("manual_artifacts") or []
+                    if "original_idx" in m
+                },
+                manual_removed={
+                    int(i) for i in saved.get("excluded_artifact_indices") or []
+                },
             )
         except Exception:
             return None
@@ -990,6 +1009,16 @@ class PreprocessingPanel(QWidget):
         if hasattr(self._main_window, "_refresh_status_context"):
             self._main_window._refresh_status_context()
 
+    def _corrected_series(self):
+        """Corrected RR of the active dataset, including the manual marks."""
+        from rrational.inspector.preprocessing import correct_beats
+
+        plot = self._main_window._browse_tab._plot
+        final = (
+            {int(i) for i in self._last_result.indices} | plot.manual_added_indices()
+        ) - plot.manual_removed_indices()
+        return correct_beats(self._main_window._data.v, final)
+
     def _on_toggle_use_corrected(self, checked: bool) -> None:
         if self._last_result is None or self._last_result.corrected_v is None:
             return
@@ -998,7 +1027,7 @@ class PreprocessingPanel(QWidget):
         if data is None:
             return
         if checked:
-            plot._curve.setData(data.t, self._last_result.corrected_v)
+            plot._curve.setData(data.t, self._corrected_series())
         else:
             plot._curve.setData(data.t, data.v)
         # Round 32 (PP1) — propagate the choice to the ACTIVE dataset so the
@@ -1019,7 +1048,7 @@ class PreprocessingPanel(QWidget):
             and self._last_result is not None
             and self._last_result.corrected_v is not None
         ):
-            ds.corrected_v = self._last_result.corrected_v
+            ds.corrected_v = self._corrected_series()
             ds.use_corrected = True
         else:
             ds.use_corrected = False
@@ -1127,6 +1156,15 @@ class PreprocessingPanel(QWidget):
         a consistent v1.3 file regardless of which app produced it.
         """
         from rrational.gui.persistence import save_artifact_corrections
+
+        marks = self._main_window._browse_tab._plot.manual_added_indices()
+        if self._last_result is not None and self._last_result.corrected_v is not None:
+            self._toggle_use_corrected.setEnabled(
+                self._last_result.total > 0 or bool(marks)
+            )
+        # The corrected series in the plot and the Analysis tab must follow
+        if self._toggle_use_corrected.isChecked():
+            self._on_toggle_use_corrected(True)
 
         data = self._main_window._data
         active_idx = self._main_window._active_idx

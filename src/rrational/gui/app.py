@@ -6,6 +6,7 @@ import streamlit as st
 from pathlib import Path
 import time
 
+from rrational import __version__
 from rrational.cleaning.rr import CleaningConfig
 from rrational.io import DEFAULT_ID_PATTERN
 from rrational.gui.persistence import (
@@ -555,6 +556,406 @@ def generate_artifact_diagnostic_plots(rr_values: list[float]) -> bytes | None:
             pass
 
 
+def nn_correction_method(detection_method, original_rr, corrected_rr) -> str:
+    """Name of the correction for exports, based on what was really done.
+
+    "none" if no interval was changed, "kubios" for Lipponen & Tarvainen (2019)
+    detection (same name as in the inspector), "threshold" for the Malik ratio
+    check, "manual" for beats marked by hand without a detection, otherwise
+    "unknown". Pass ``original_rr=None`` if the uncorrected
+    intervals are not available.
+    """
+    if original_rr is not None and all(
+        round(o, 1) == round(c, 1) for o, c in zip(original_rr, corrected_rr)
+    ):
+        return "none"
+    if detection_method == "threshold":
+        return "threshold"
+    if detection_method == "none":
+        return "manual"
+    if str(detection_method).startswith(("kubios", "lipponen2019")):
+        return "kubios"
+    return "unknown"
+
+
+def slice_nn_to_scope(scope: dict | None, *arrays):
+    """Cut full-recording arrays down to the detection scope.
+
+    Scoped detection expands ``corrected_rr`` to the whole recording for the
+    plot, while NN files hold only the scope (their beat 0 is the scope's
+    ``offset``). Arrays that already have scope length, and ``None``, are
+    returned unchanged.
+    """
+    length = (scope or {}).get("length")
+    if length is None:
+        return arrays
+    start = scope.get("offset", 0)
+    return tuple(
+        a[start : start + length] if a is not None and len(a) > length else a
+        for a in arrays
+    )
+
+
+def final_artifact_indices(detected, manual_artifacts, exclusions) -> set[int]:
+    """Detected artifacts plus the user's marks, minus the beats they unmarked."""
+    marked = {m.get("plot_idx", -1) for m in manual_artifacts or ()}
+    return {i for i in (set(detected or ()) | marked) - set(exclusions or ()) if i >= 0}
+
+
+def nn_from_final_artifacts(original_rr, corrected_rr, artifacts, segment_starts=()):
+    """Correct exactly the final artifacts, so manual edits reach the NN values.
+
+    ``corrected_rr`` comes from the detection and knows nothing about beats
+    marked or unmarked by hand. It is only returned as is if the uncorrected
+    intervals are missing (files from old versions).
+    """
+    from rrational.cleaning.quality import interpolate_artifacts
+
+    if not corrected_rr or not original_rr or len(original_rr) != len(corrected_rr):
+        return corrected_rr
+    return interpolate_artifacts(original_rr, artifacts, segment_starts)
+
+
+def detection_segment_starts(artifact_data: dict) -> list[int]:
+    """Beats (whole-recording index) where the detection started a new segment.
+
+    These are beats after gaps and the edges of the detected section(s).
+    """
+    starts = list(artifact_data.get("segment_boundaries") or [])
+    scope = artifact_data.get("scope") or {}
+    if "length" in scope:
+        offset = scope.get("offset", 0)
+        starts += [offset, offset + scope["length"]]
+    for result in (artifact_data.get("sections_results") or {}).values():
+        offset = result.get("offset", 0)
+        starts += [offset, offset + len(result.get("corrected_rr") or [])]
+        starts += [offset + i for i in result.get("segment_boundaries") or []]
+    return starts
+
+
+def section_beat_range(section_data: dict, timestamps) -> tuple[int, int] | None:
+    """Beats of a validated section in the recording as (first, end exclusive).
+
+    Validation files store the event times only. Same rule as the detection on
+    "all validated sections": every beat from the start to the end event.
+    """
+    start = _normalize_ts((section_data.get("start_event") or {}).get("timestamp"))
+    end = _normalize_ts((section_data.get("end_event") or {}).get("timestamp"))
+    if start is None or end is None:
+        return None
+    inside = [
+        i
+        for i, ts in enumerate(timestamps)
+        if (t := _normalize_ts(ts)) is not None and start <= t <= end
+    ]
+    return (inside[0], inside[-1] + 1) if inside else None
+
+
+def section_beat_ranges(validations: dict | None, timestamps) -> dict:
+    """``section_beat_range`` of every valid section in a validation file."""
+    ranges = {
+        name: section_beat_range(data, timestamps)
+        for name, data in ((validations or {}).get("sections") or {}).items()
+        if data.get("is_valid")
+    }
+    return {name: beats for name, beats in ranges.items() if beats}
+
+
+def restore_detection(records: dict, section_beats: dict, timestamps, rr_values):
+    """Rebuild a saved detection as if it had just been run.
+
+    ``records`` are the sections of the artifact file. They hold indices only;
+    the intervals come from the recording. With them, marks edited in a later
+    session reach the NN values, and saving keeps the sections apart.
+    Returns None if no record fits the recording.
+    """
+    from rrational.gui.persistence import recording_artifact_indices
+
+    timestamps, rr_values = list(timestamps), list(rr_values)
+    corrected = list(rr_values)
+    indices, by_type, sections, boundaries = set(), {}, {}, set()
+    first = None
+    for name, record in records.items():
+        scope = record.get("scope") or {}
+        offset, length = scope.get("offset", 0), scope.get("length")
+        if name == "_full":
+            offset, length = 0, len(rr_values)
+        elif length is None:  # files up to v0.9.3
+            offset, end = section_beats.get(name, (0, 0))
+            length = end - offset
+        end = offset + length
+        if length <= 0 or end > len(rr_values):
+            continue
+        first = first or record
+
+        detected, types = recording_artifact_indices(record)
+        detected = [i for i in detected if offset <= i < end]
+        cuts = [i for i in record.get("segment_boundaries") or [] if offset <= i < end]
+        original = rr_values[offset:end]
+        section_corrected = nn_from_final_artifacts(
+            original,
+            original,
+            [i - offset for i in detected],
+            [i - offset for i in cuts],
+        )
+        corrected[offset:end] = section_corrected
+        indices.update(detected)
+        boundaries.update(cuts)
+        for kind, found in types.items():
+            by_type.setdefault(kind, set()).update(
+                i for i in found if offset <= i < end
+            )
+        sections[name] = {
+            "offset": offset,
+            "beat_count": length,
+            "artifact_indices": [i - offset for i in detected],
+            "indices_by_type": {
+                k: [i - offset for i in v if offset <= i < end]
+                for k, v in types.items()
+            },
+            "segment_boundaries": [i - offset for i in cuts],
+            "corrected_rr": section_corrected,
+            "corrected_timestamps": timestamps[offset:end],
+            "original_rr": original,
+            "saved_method": record.get("algorithm_method"),
+            "saved_threshold": record.get("algorithm_threshold"),
+        }
+    if not sections:
+        return None
+
+    full = "_full" in sections
+    return {
+        "artifact_indices": sorted(indices),
+        "indices_by_type": {k: sorted(v) for k, v in by_type.items()},
+        "by_type": {k: len(v) for k, v in by_type.items()},
+        "method": first.get("algorithm_method"),
+        "threshold": first.get("algorithm_threshold"),
+        "segment_beats": first.get("segment_beats"),
+        "scope": {"type": "full"}
+        if full
+        else {"type": "all_validated", "sections": list(sections)},
+        "section_key": "_full" if full else "_all_validated",
+        "sections_results": None if full else sections,
+        "segment_boundaries": sorted(boundaries),
+        # The saved indices are final, do not filter them for gaps again
+        "independent_segment_analysis": True,
+        "corrected_rr": corrected,
+        "corrected_timestamps": timestamps,
+        "original_rr": rr_values,
+        "restored_from_save": True,
+    }
+
+
+def found_nothing(artifact_data: dict) -> bool:
+    """True for a detection that ran and found no artifacts.
+
+    It must be saved like any other, or the previous detection stays in the
+    files and in the export.
+    """
+    return (
+        artifact_data.get("method") not in (None, "none", "loaded")
+        and not artifact_data.get("artifact_indices")
+        and bool(artifact_data.get("corrected_rr"))
+        # A failed detection has no counts by type
+        and bool(
+            artifact_data.get("by_type") or artifact_data.get("restored_from_save")
+        )
+    )
+
+
+def records_matching_recording(records: dict, nn_sections: dict, beats, timestamps):
+    """Split saved artifact records into those that fit the recording and names
+    of those that do not (see ``nn_matches_recording``)."""
+    from rrational.gui.rrational_export import nn_matches_recording
+
+    unusable = [
+        name
+        for name in records
+        if name in nn_sections
+        and not nn_matches_recording(name, nn_sections[name], beats, timestamps)
+    ]
+    return {k: v for k, v in records.items() if k not in unusable}, unusable
+
+
+def saved_state_is_current(
+    participant_id,
+    artifact_data,
+    manual_artifacts,
+    exclusions,
+    data_dir,
+    project_path,
+) -> bool:
+    """True if a restored detection has no edits and its NN files exist.
+
+    Then an export has nothing to save, and files from older versions stay as
+    they were analysed.
+    """
+    from rrational.gui.persistence import (
+        get_merged_artifacts_for_display,
+        load_nn_intervals,
+    )
+
+    if not artifact_data.get("restored_from_save"):
+        return False
+    if not artifact_data.get("corrected_rr"):
+        return True  # could not be rebuilt, so there is nothing valid to save
+    saved = get_merged_artifacts_for_display(participant_id, data_dir, project_path)
+    if not saved["sections_info"]:
+        return False  # the file was deleted ("Reset All")
+    marks = {m.get("original_idx") for m in manual_artifacts or ()}
+    if marks != {m.get("original_idx") for m in saved["manual_artifacts"]}:
+        return False
+    if set(exclusions or ()) != set(saved["excluded_artifact_indices"]):
+        return False
+    nn = load_nn_intervals(participant_id, data_dir=data_dir, project_path=project_path)
+    names = artifact_data.get("sections_results") or {"_full"}
+    return set(names) <= set((nn or {}).get("sections") or {})
+
+
+def save_section_results(
+    participant_id, artifact_data, manual_artifacts, exclusions, data_dir, project_path
+) -> int:
+    """Save artifacts and NN intervals of an "all validated sections" detection.
+
+    Returns the number of saved sections.
+    """
+    from datetime import datetime
+
+    from rrational.gui.persistence import (
+        drop_removed_marks,
+        save_artifact_corrections,
+        save_nn_intervals,
+    )
+
+    exclusions = exclusions or set()
+    sections_results = artifact_data["sections_results"]
+    # One time for all: no section is "newer" than the others
+    saved_at = datetime.now().isoformat()
+    # Marks outside all sections change no interval here, but must not get lost.
+    # They are kept in the first record.
+    covered = {
+        i
+        for r in sections_results.values()
+        for i in range(
+            r.get("offset", 0), r.get("offset", 0) + len(r.get("corrected_rr", []))
+        )
+    }
+    other_marks = [m for m in manual_artifacts if m.get("plot_idx", -1) not in covered]
+    other_excluded = {i for i in exclusions if i not in covered}
+    for sec_name, sec_result in sections_results.items():
+        offset = sec_result.get("offset", 0)
+        sec_original = sec_result.get("original_rr")
+        sec_corrected = sec_result.get("corrected_rr", [])
+        length = len(sec_corrected)
+        # Restored sections can come from detections with different methods
+        method = sec_result.get("saved_method", artifact_data.get("method"))
+        # Indices are stored relative to the whole recording, like for a
+        # detection on a single section.
+        sec_algorithm = [i + offset for i in sec_result.get("artifact_indices", [])]
+        sec_manual = [
+            m
+            for m in manual_artifacts
+            if offset <= m.get("plot_idx", -1) < offset + length
+        ]
+        sec_excluded = {i for i in exclusions if offset <= i < offset + length}
+        sec_artifact_set = {
+            i - offset
+            for i in final_artifact_indices(sec_algorithm, sec_manual, sec_excluded)
+        }
+        sec_corrected = nn_from_final_artifacts(
+            sec_original,
+            sec_corrected,
+            sec_artifact_set,
+            sec_result.get("segment_boundaries") or (),
+        )
+
+        save_artifact_corrections(
+            participant_id,
+            manual_artifacts=sec_manual + other_marks,
+            artifact_exclusions=sec_excluded | other_excluded,
+            data_dir=data_dir,
+            project_path=project_path,
+            algorithm_artifacts=sec_algorithm,
+            algorithm_method=method,
+            algorithm_threshold=sec_result.get(
+                "saved_threshold", artifact_data.get("threshold")
+            ),
+            scope={
+                "type": "section",
+                "name": sec_name,
+                "offset": offset,
+                "length": length,
+            },
+            section_key=sec_name,
+            segment_beats=artifact_data.get("segment_beats"),
+            indices_by_type={
+                k: [i + offset for i in v]
+                for k, v in (sec_result.get("indices_by_type") or {}).items()
+            },
+            segment_boundaries=[
+                i + offset for i in sec_result.get("segment_boundaries") or []
+            ],
+        )
+
+        # Save NN intervals for this section
+        sec_timestamps = sec_result.get("corrected_timestamps", [])
+
+        if (
+            sec_corrected
+            and sec_timestamps
+            and len(sec_corrected) == len(sec_timestamps)
+        ):
+            # Build NN data for this section
+            nn_intervals = []
+            corrections = []
+
+            for i, (ts, rr_orig, rr_corr) in enumerate(
+                zip(sec_timestamps, sec_original or sec_corrected, sec_corrected)
+            ):
+                was_corrected = i in sec_artifact_set and abs(rr_orig - rr_corr) > 1
+                ts_ms = 0
+                if (
+                    hasattr(ts, "timestamp")
+                    and sec_timestamps
+                    and hasattr(sec_timestamps[0], "timestamp")
+                ):
+                    ts_ms = int((ts - sec_timestamps[0]).total_seconds() * 1000)
+                nn_intervals.append([ts_ms, round(rr_corr, 1), was_corrected])
+                if was_corrected:
+                    corrections.append(
+                        {
+                            "nn_idx": i,
+                            "original_rr_ms": round(rr_orig, 1),
+                            "corrected_nn_ms": round(rr_corr, 1),
+                        }
+                    )
+
+            nn_data = {
+                "correction_method": nn_correction_method(
+                    method,
+                    sec_original,
+                    sec_corrected,
+                ),
+                "corrected_at": saved_at,
+                "original_beat_count": len(sec_corrected),
+                "scope_offset": offset,
+                "artifacts_removed": len(sec_artifact_set),
+                "intervals_corrected": len(corrections),
+                "final_nn_count": len(nn_intervals),
+                "intervals": nn_intervals,
+                "corrections": corrections,
+            }
+            save_nn_intervals(
+                participant_id,
+                sec_name,
+                nn_data,
+                data_dir=data_dir,
+                project_path=project_path,
+            )
+    drop_removed_marks(participant_id, manual_artifacts, data_dir, project_path)
+    return len(sections_results)
+
+
 @st.cache_data(show_spinner=False, ttl=300)
 def cached_artifact_detection(
     rr_values_tuple,
@@ -601,6 +1002,11 @@ def cached_artifact_detection(
     try:
         import numpy as np
 
+        from rrational.cleaning.quality import (
+            fixpeaks_to_rr_indices,
+            interpolate_artifacts,
+        )
+
         # Initialize diagnostic_bytes for all methods (only kubios/lipponen will populate it)
         diagnostic_bytes = None
 
@@ -623,18 +1029,7 @@ def cached_artifact_detection(
             # Create corrected RR by interpolating at artifact indices
             # NOTE: We do NOT use NeuroKit2's corrected_peaks because it can
             # change array length. Instead, interpolate in-place.
-            corrected_rr = list(rr_array)  # Copy original
-            for idx in artifact_indices:
-                if 0 <= idx < len(corrected_rr):
-                    if idx == 0:
-                        if len(corrected_rr) > 1:
-                            corrected_rr[idx] = corrected_rr[1]
-                    elif idx == len(corrected_rr) - 1:
-                        corrected_rr[idx] = corrected_rr[idx - 1]
-                    else:
-                        corrected_rr[idx] = (
-                            corrected_rr[idx - 1] + corrected_rr[idx + 1]
-                        ) / 2
+            corrected_rr = interpolate_artifacts(rr_array, artifact_indices)
 
         elif method in ("kubios_segmented", "lipponen2019_segmented"):
             # Segmented Lipponen/Kubios - process long recordings in chunks for better sensitivity
@@ -708,21 +1103,16 @@ def cached_artifact_detection(
                     # Collect artifacts and adjust indices to global position
                     segment_artifact_indices = set()
                     for artifact_type in ["ectopic", "missed", "extra", "longshort"]:
-                        indices = info.get(artifact_type, [])
-                        if isinstance(indices, np.ndarray):
-                            indices = indices.tolist()
-                        elif not isinstance(indices, list):
-                            indices = []
-
                         global_indices = [
                             i + seg.beat_start
-                            for i in indices
-                            if 0 <= i < len(segment_rr)
+                            for i in fixpeaks_to_rr_indices(
+                                info.get(artifact_type), len(segment_rr)
+                            )
                         ]
                         by_type[artifact_type] += len(global_indices)
                         indices_by_type[artifact_type].update(global_indices)
                         artifact_indices_set.update(global_indices)
-                        segment_artifact_indices.update(range(len(indices)))
+                        segment_artifact_indices.update(global_indices)
 
                     segment_artifacts = len(segment_artifact_indices)
 
@@ -762,18 +1152,7 @@ def cached_artifact_detection(
             # Create corrected RR by interpolating at artifact indices
             # NOTE: We do NOT use NeuroKit2's corrected_peaks because it can
             # change array length. Instead, interpolate in-place.
-            corrected_rr = list(rr_array)  # Copy original
-            for idx in artifact_indices:
-                if 0 <= idx < len(corrected_rr):
-                    if idx == 0:
-                        if len(corrected_rr) > 1:
-                            corrected_rr[idx] = corrected_rr[1]
-                    elif idx == len(corrected_rr) - 1:
-                        corrected_rr[idx] = corrected_rr[idx - 1]
-                    else:
-                        corrected_rr[idx] = (
-                            corrected_rr[idx - 1] + corrected_rr[idx + 1]
-                        ) / 2
+            corrected_rr = interpolate_artifacts(rr_array, artifact_indices)
 
         elif method in ("kubios", "lipponen2019"):
             # Single-pass Lipponen/Kubios method (Lipponen & Tarvainen, 2019)
@@ -863,13 +1242,9 @@ def cached_artifact_detection(
             indices_by_type = {}
 
             for artifact_type in ["ectopic", "missed", "extra", "longshort"]:
-                indices = info.get(artifact_type, [])
-                if isinstance(indices, np.ndarray):
-                    indices = indices.tolist()
-                elif not isinstance(indices, list):
-                    indices = []
+                indices = fixpeaks_to_rr_indices(info.get(artifact_type), len(rr_array))
                 by_type[artifact_type] = len(indices)
-                indices_by_type[artifact_type] = sorted(indices)
+                indices_by_type[artifact_type] = indices
                 artifact_indices_set.update(indices)
 
             artifact_indices = sorted(artifact_indices_set)
@@ -880,22 +1255,7 @@ def cached_artifact_detection(
             # add/remove peaks (for missed/extra artifacts), changing the array
             # length and breaking timestamp alignment.
             # Instead, we interpolate in-place to maintain 1:1 correspondence.
-            corrected_rr = list(rr_array)  # Copy original
-            for idx in artifact_indices:
-                if 0 <= idx < len(corrected_rr):
-                    # Interpolate: use mean of neighbors
-                    if idx == 0:
-                        # First element: use next value
-                        if len(corrected_rr) > 1:
-                            corrected_rr[idx] = corrected_rr[1]
-                    elif idx == len(corrected_rr) - 1:
-                        # Last element: use previous value
-                        corrected_rr[idx] = corrected_rr[idx - 1]
-                    else:
-                        # Middle: use mean of neighbors
-                        corrected_rr[idx] = (
-                            corrected_rr[idx - 1] + corrected_rr[idx + 1]
-                        ) / 2
+            corrected_rr = interpolate_artifacts(rr_array, artifact_indices)
 
         else:
             # Unknown method, fall back to threshold
@@ -1004,20 +1364,15 @@ def run_segmented_artifact_detection_at_gaps(
     segments = [(start, end) for start, end in segments if (end - start) >= 10]
 
     if not segments:
-        # All segments too small - return empty result
+        # All segments too small. No counts by type: nothing was checked.
         return {
             "artifact_indices": [],
             "artifact_timestamps": [],
             "artifact_rr": [],
             "total_artifacts": 0,
             "artifact_ratio": 0.0,
-            "by_type": {"ectopic": 0, "missed": 0, "extra": 0, "longshort": 0},
-            "indices_by_type": {
-                "ectopic": [],
-                "missed": [],
-                "extra": [],
-                "longshort": [],
-            },
+            "by_type": {},
+            "indices_by_type": {},
             "method": method,
             "segment_stats": [],
             "corrected_rr": rr_values,
@@ -2383,7 +2738,7 @@ def render_rr_plot_fragment(participant_id: str):
     """Render the RR interval plot as a fragment to prevent full page reruns.
 
     This fragment reads from session state:
-    - plot_data_{participant_id}: Downsampled plot data
+    - plot_data_{participant_id}: Plot data (complete, thinned when drawn)
     - participant_events[participant_id]: Events to display
     - gaps_{participant_id}: Gap detection results (optional)
 
@@ -2547,7 +2902,10 @@ def render_rr_plot_fragment(participant_id: str):
         )
         n_algo_save = len(algo_indices_save)
         has_corrections_save = (
-            n_manual_save > 0 or n_excluded_save > 0 or n_algo_save > 0
+            n_manual_save > 0
+            or n_excluded_save > 0
+            or n_algo_save > 0
+            or found_nothing(artifact_data_save)
         )
 
         saved_corrections_check = load_artifact_corrections(
@@ -2564,7 +2922,7 @@ def render_rr_plot_fragment(participant_id: str):
                 parts.append(f"{n_manual_save} manual")
             if n_excluded_save > 0:
                 parts.append(f"{n_excluded_save} excluded")
-            st.write(" + ".join(parts))
+            st.write(" + ".join(parts) or "No artifacts detected")
 
             # Get section_key for display
             section_key_save = artifact_data_save.get("section_key", "_full")
@@ -2588,105 +2946,23 @@ def render_rr_plot_fragment(participant_id: str):
             ):
                 # Import datetime at the top of the save block for all paths
                 from datetime import datetime
-                from rrational.gui.persistence import save_nn_intervals
+                from rrational.gui.persistence import (
+                    drop_removed_marks,
+                    save_nn_intervals,
+                )
 
                 # Check if we have per-section results from "all_validated" detection
                 sections_results = artifact_data_save.get("sections_results")
 
                 if sections_results:
-                    # Save each section's artifacts and NN separately
-
-                    sections_saved = 0
-                    for sec_name, sec_result in sections_results.items():
-                        # Save artifacts for this section
-                        sec_indices = sec_result.get(
-                            "artifact_indices", []
-                        )  # Local indices
-                        sec_offset = sec_result.get("offset", 0)
-                        sec_scope = {
-                            "type": "section",
-                            "name": sec_name,
-                            "offset": sec_offset,
-                        }
-
-                        save_artifact_corrections(
-                            participant_id,
-                            manual_artifacts=[],  # Manual artifacts not supported per-section yet
-                            artifact_exclusions=set(),
-                            data_dir=data_dir_save,
-                            project_path=project_path_save,
-                            algorithm_artifacts=sec_indices,
-                            algorithm_method=artifact_data_save.get("method"),
-                            algorithm_threshold=artifact_data_save.get("threshold"),
-                            scope=sec_scope,
-                            section_key=sec_name,
-                            segment_beats=artifact_data_save.get("segment_beats"),
-                            indices_by_type=sec_result.get("indices_by_type"),
-                        )
-
-                        # Save NN intervals for this section
-                        sec_corrected = sec_result.get("corrected_rr", [])
-                        sec_timestamps = sec_result.get("corrected_timestamps", [])
-                        sec_original = sec_result.get("original_rr", sec_corrected)
-
-                        if (
-                            sec_corrected
-                            and sec_timestamps
-                            and len(sec_corrected) == len(sec_timestamps)
-                        ):
-                            # Build NN data for this section
-                            sec_artifact_set = set(sec_indices)
-                            nn_intervals = []
-                            corrections = []
-
-                            for i, (ts, rr_orig, rr_corr) in enumerate(
-                                zip(sec_timestamps, sec_original, sec_corrected)
-                            ):
-                                was_corrected = (
-                                    i in sec_artifact_set and abs(rr_orig - rr_corr) > 1
-                                )
-                                ts_ms = 0
-                                if (
-                                    hasattr(ts, "timestamp")
-                                    and sec_timestamps
-                                    and hasattr(sec_timestamps[0], "timestamp")
-                                ):
-                                    ts_ms = int(
-                                        (ts.timestamp() - sec_timestamps[0].timestamp())
-                                        * 1000
-                                    )
-                                nn_intervals.append(
-                                    [ts_ms, round(rr_corr, 1), was_corrected]
-                                )
-                                if was_corrected:
-                                    corrections.append(
-                                        {
-                                            "nn_idx": i,
-                                            "original_rr_ms": round(rr_orig, 1),
-                                            "corrected_nn_ms": round(rr_corr, 1),
-                                        }
-                                    )
-
-                            nn_data = {
-                                "correction_method": "kubios"
-                                if artifact_data_save.get("method")
-                                else "manual",
-                                "corrected_at": datetime.now().isoformat(),
-                                "original_beat_count": len(sec_corrected),
-                                "artifacts_removed": len(sec_artifact_set),
-                                "intervals_corrected": len(corrections),
-                                "final_nn_count": len(nn_intervals),
-                                "intervals": nn_intervals,
-                                "corrections": corrections,
-                            }
-                            save_nn_intervals(
-                                participant_id,
-                                sec_name,
-                                nn_data,
-                                data_dir=data_dir_save,
-                                project_path=project_path_save,
-                            )
-                        sections_saved += 1
+                    sections_saved = save_section_results(
+                        participant_id,
+                        artifact_data_save,
+                        manual_artifacts_save,
+                        artifact_exclusions_save,
+                        data_dir_save,
+                        project_path_save,
+                    )
 
                     st.success(f"Saved artifacts and NN for {sections_saved} sections!")
                     st.rerun()
@@ -2724,6 +3000,13 @@ def render_rr_plot_fragment(participant_id: str):
                         section_key=section_key_save,
                         segment_beats=segment_beats_save,
                         indices_by_type=indices_by_type_save,
+                        segment_boundaries=artifact_data_save.get("segment_boundaries"),
+                    )
+                    drop_removed_marks(
+                        participant_id,
+                        manual_artifacts_save,
+                        data_dir_save,
+                        project_path_save,
                     )
 
                     # Also save corrected NN intervals if available
@@ -2736,6 +3019,14 @@ def render_rr_plot_fragment(participant_id: str):
                     )
                     # Get original RR values from artifact data if available
                     rr_values_for_nn = artifact_data_save.get("original_rr")
+                    corrected_rr, timestamps_for_nn, rr_values_for_nn = (
+                        slice_nn_to_scope(
+                            scope_save,
+                            corrected_rr,
+                            timestamps_for_nn,
+                            rr_values_for_nn,
+                        )
+                    )
 
                     nn_saved = False
                     nn_save_reason = ""
@@ -2783,10 +3074,24 @@ def render_rr_plot_fragment(participant_id: str):
                         }
 
                         # Use original RR if available, otherwise use corrected (can't detect changes)
-                        if rr_values_for_nn is None or len(rr_values_for_nn) != len(
-                            corrected_rr
-                        ):
+                        original_known = rr_values_for_nn is not None and len(
+                            rr_values_for_nn
+                        ) == len(corrected_rr)
+                        if not original_known:
                             rr_values_for_nn = corrected_rr  # Fallback
+
+                        if original_known:
+                            corrected_rr = nn_from_final_artifacts(
+                                rr_values_for_nn,
+                                corrected_rr,
+                                local_artifact_indices,
+                                [
+                                    i - scope_offset
+                                    for i in detection_segment_starts(
+                                        artifact_data_save
+                                    )
+                                ],
+                            )
 
                         # Build NN intervals data
                         nn_intervals_data = []
@@ -2809,8 +3114,7 @@ def render_rr_plot_fragment(participant_id: str):
                                 timestamps_for_nn[0], "timestamp"
                             ):
                                 ts_ms = int(
-                                    (ts.timestamp() - timestamps_for_nn[0].timestamp())
-                                    * 1000
+                                    (ts - timestamps_for_nn[0]).total_seconds() * 1000
                                 )
                             nn_intervals_data.append(
                                 [ts_ms, round(rr_corr, 1), was_corrected]
@@ -2826,9 +3130,14 @@ def render_rr_plot_fragment(participant_id: str):
                                 )
 
                         nn_data = {
-                            "correction_method": "kubios" if algo_method else "manual",
+                            "correction_method": nn_correction_method(
+                                algo_method,
+                                rr_values_for_nn if original_known else None,
+                                corrected_rr,
+                            ),
                             "corrected_at": datetime.now().isoformat(),
                             "original_beat_count": len(corrected_rr),
+                            "scope_offset": scope_offset,
                             "artifacts_removed": len(local_artifact_indices),
                             "intervals_corrected": len(corrections_list),
                             "final_nn_count": len(nn_intervals_data),
@@ -2904,10 +3213,7 @@ def render_rr_plot_fragment(participant_id: str):
                                             and hasattr(sec_timestamps[0], "timestamp")
                                         ):
                                             ts_ms = int(
-                                                (
-                                                    ts.timestamp()
-                                                    - sec_timestamps[0].timestamp()
-                                                )
+                                                (ts - sec_timestamps[0]).total_seconds()
                                                 * 1000
                                             )
                                         sec_nn_intervals.append(
@@ -2925,9 +3231,11 @@ def render_rr_plot_fragment(participant_id: str):
                                             )
 
                                     sec_nn_data = {
-                                        "correction_method": "kubios"
-                                        if algo_method
-                                        else "manual",
+                                        "correction_method": nn_correction_method(
+                                            algo_method,
+                                            sec_original if original_known else None,
+                                            sec_corrected,
+                                        ),
                                         "corrected_at": datetime.now().isoformat(),
                                         "source_scope": "_full (auto-split)",
                                         "original_beat_count": len(sec_corrected),
@@ -3032,7 +3340,6 @@ def render_rr_plot_fragment(participant_id: str):
 
                     scope_offset_apply = scope_apply.get("offset", 0)
                     scope_start_beat = scope_offset_apply
-                    scope_end_beat = scope_offset_apply + len(corrected_rr_apply)
 
                     # Get artifact indices (local to scope)
                     algo_idx_apply = artifact_data_apply.get("artifact_indices", [])
@@ -3051,17 +3358,36 @@ def render_rr_plot_fragment(participant_id: str):
                     original_rr_apply = artifact_data_apply.get(
                         "original_rr", corrected_rr_apply
                     )
+                    corrected_rr_apply, timestamps_apply, original_rr_apply = (
+                        slice_nn_to_scope(
+                            scope_apply,
+                            corrected_rr_apply,
+                            timestamps_apply,
+                            original_rr_apply,
+                        )
+                    )
+                    corrected_rr_apply = nn_from_final_artifacts(
+                        original_rr_apply,
+                        corrected_rr_apply,
+                        {i - scope_offset_apply for i in global_artifacts_apply},
+                        [
+                            i - scope_offset_apply
+                            for i in detection_segment_starts(artifact_data_apply)
+                        ],
+                    )
+                    scope_end_beat = scope_offset_apply + len(corrected_rr_apply)
                     algo_method_apply = artifact_data_apply.get("method", "unknown")
 
                     sections_saved = 0
                     sections_skipped = []
+                    ranges_apply = section_beat_ranges(vals_apply, original_timestamps)
 
-                    for sec_name, sec_data in valid_sections_apply:
+                    for sec_name, _ in valid_sections_apply:
                         # Get section boundaries (beat indices)
-                        sec_start_beat = sec_data.get("start_event", {}).get(
-                            "beat_idx", 0
-                        )
-                        sec_end_beat = sec_data.get("end_event", {}).get("beat_idx", 0)
+                        if sec_name not in ranges_apply:
+                            sections_skipped.append(f"{sec_name} (no beats)")
+                            continue
+                        sec_start_beat, sec_end_beat = ranges_apply[sec_name]
 
                         # Check if section is within scope
                         if (
@@ -3111,8 +3437,7 @@ def render_rr_plot_fragment(participant_id: str):
                                 and hasattr(sec_timestamps[0], "timestamp")
                             ):
                                 ts_ms = int(
-                                    (ts.timestamp() - sec_timestamps[0].timestamp())
-                                    * 1000
+                                    (ts - sec_timestamps[0]).total_seconds() * 1000
                                 )
                             nn_intervals.append(
                                 [ts_ms, round(rr_corr, 1), was_corrected]
@@ -3127,11 +3452,14 @@ def render_rr_plot_fragment(participant_id: str):
                                 )
 
                         nn_data = {
-                            "correction_method": "kubios"
-                            if algo_method_apply
-                            else "manual",
+                            "correction_method": nn_correction_method(
+                                algo_method_apply,
+                                sec_original if original_rr_apply else None,
+                                sec_corrected,
+                            ),
                             "corrected_at": datetime.now().isoformat(),
                             "source_scope": scope_name,
+                            "scope_offset": sec_start_beat,
                             "original_beat_count": len(sec_corrected),
                             "artifacts_removed": len(sec_artifacts_local),
                             "intervals_corrected": len(corrections),
@@ -3189,10 +3517,15 @@ def render_rr_plot_fragment(participant_id: str):
                 key=f"sidebar_export_nn_{participant_id}",
                 width="stretch",
             ):
-                # Use corrected RR from NeuroKit2's signal_fixpeaks (stored in artifact_data)
                 corrected_rr_nn = artifact_data_nn.get("corrected_rr", rr_nn)
                 if corrected_rr_nn is None or len(corrected_rr_nn) != len(rr_nn):
                     corrected_rr_nn = rr_nn
+                corrected_rr_nn = nn_from_final_artifacts(
+                    rr_nn,
+                    corrected_rr_nn,
+                    all_artifact_idx_nn,
+                    detection_segment_starts(artifact_data_nn),
+                )
 
                 # Create DataFrame for export
                 import io
@@ -3302,8 +3635,8 @@ def render_rr_plot_fragment(participant_id: str):
             )
             from rrational.gui.persistence import (
                 load_section_validations,
-                load_nn_intervals,
                 get_processed_dir,
+                drop_removed_marks,
                 save_artifact_corrections,
                 save_nn_intervals,
             )
@@ -3346,7 +3679,29 @@ def render_rr_plot_fragment(participant_id: str):
                         f"artifact_exclusions_{participant_id}", set()
                     )
 
-                    if artifact_data_export.get("artifact_indices"):
+                    if saved_state_is_current(
+                        participant_id,
+                        artifact_data_export,
+                        manual_artifacts_export,
+                        artifact_exclusions_export,
+                        data_dir,
+                        project_path,
+                    ):
+                        pass  # reopened without edits, keep the files as they are
+                    elif artifact_data_export.get("sections_results"):
+                        save_section_results(
+                            participant_id,
+                            artifact_data_export,
+                            manual_artifacts_export,
+                            artifact_exclusions_export,
+                            data_dir,
+                            project_path,
+                        )
+                    elif (
+                        artifact_data_export.get("artifact_indices")
+                        or manual_artifacts_export
+                        or found_nothing(artifact_data_export)
+                    ):
                         section_key_export = artifact_data_export.get(
                             "section_key", "_full"
                         )
@@ -3368,6 +3723,15 @@ def render_rr_plot_fragment(participant_id: str):
                             section_key=section_key_export,
                             segment_beats=artifact_data_export.get("segment_beats"),
                             indices_by_type=artifact_data_export.get("indices_by_type"),
+                            segment_boundaries=artifact_data_export.get(
+                                "segment_boundaries"
+                            ),
+                        )
+                        drop_removed_marks(
+                            participant_id,
+                            manual_artifacts_export,
+                            data_dir,
+                            project_path,
                         )
 
                         # Save NN intervals if corrected_rr is available
@@ -3376,6 +3740,14 @@ def render_rr_plot_fragment(participant_id: str):
                         )
                         original_rr_export = artifact_data_export.get(
                             "original_rr", corrected_rr_export
+                        )
+                        corrected_rr_export, timestamps_export, original_rr_export = (
+                            slice_nn_to_scope(
+                                artifact_data_export.get("scope"),
+                                corrected_rr_export,
+                                timestamps_export,
+                                original_rr_export,
+                            )
                         )
 
                         if corrected_rr_export and len(corrected_rr_export) == len(
@@ -3412,10 +3784,25 @@ def render_rr_plot_fragment(participant_id: str):
                                 and idx < scope_offset_export + len(corrected_rr_export)
                             }
 
-                            if original_rr_export is None or len(
-                                original_rr_export
-                            ) != len(corrected_rr_export):
+                            original_known_export = (
+                                original_rr_export is not None
+                                and len(original_rr_export) == len(corrected_rr_export)
+                            )
+                            if not original_known_export:
                                 original_rr_export = corrected_rr_export
+
+                            if original_known_export:
+                                corrected_rr_export = nn_from_final_artifacts(
+                                    original_rr_export,
+                                    corrected_rr_export,
+                                    local_artifact_idx_export,
+                                    [
+                                        i - scope_offset_export
+                                        for i in detection_segment_starts(
+                                            artifact_data_export
+                                        )
+                                    ],
+                                )
 
                             nn_intervals_data_export = []
                             corrections_list_export = []
@@ -3435,10 +3822,7 @@ def render_rr_plot_fragment(participant_id: str):
                                     timestamps_export[0], "timestamp"
                                 ):
                                     ts_ms = int(
-                                        (
-                                            ts.timestamp()
-                                            - timestamps_export[0].timestamp()
-                                        )
+                                        (ts - timestamps_export[0]).total_seconds()
                                         * 1000
                                     )
                                 nn_intervals_data_export.append(
@@ -3454,11 +3838,16 @@ def render_rr_plot_fragment(participant_id: str):
                                     )
 
                             nn_data_export = {
-                                "correction_method": "kubios"
-                                if artifact_data_export.get("method")
-                                else "manual",
+                                "correction_method": nn_correction_method(
+                                    artifact_data_export.get("method"),
+                                    original_rr_export
+                                    if original_known_export
+                                    else None,
+                                    corrected_rr_export,
+                                ),
                                 "corrected_at": datetime.now().isoformat(),
                                 "original_beat_count": len(corrected_rr_export),
+                                "scope_offset": scope_offset_export,
                                 "artifacts_removed": len(local_artifact_idx_export),
                                 "intervals_corrected": len(corrections_list_export),
                                 "final_nn_count": len(nn_intervals_data_export),
@@ -3476,83 +3865,35 @@ def render_rr_plot_fragment(participant_id: str):
                                 f"Auto-saved artifacts and NN intervals for section '{section_key_export}'"
                             )
 
-                    # Check if NN intervals exist for the sections (after auto-save)
-                    nn_data = load_nn_intervals(
-                        participant_id, data_dir=data_dir, project_path=project_path
+                    # Validation files hold times only, so locate the sections here
+                    full_rr = st.session_state.get(f"full_rr_data_{participant_id}", {})
+                    full_timestamps = full_rr.get("timestamps", [])
+                    section_beats = section_beat_ranges(
+                        load_section_validations(
+                            participant_id, data_dir, project_path
+                        ),
+                        full_timestamps,
                     )
-                    nn_sections = nn_data.get("sections", {}) if nn_data else {}
 
-                    missing_nn = [
-                        s
-                        for s in sections_to_export
-                        if s not in nn_sections and s != "_full"
-                    ]
-                    if missing_nn:
-                        st.warning(
-                            f"Sections without NN intervals: {', '.join(missing_nn)}. "
-                            "Run artifact detection on these sections first."
-                        )
-
-                    # Extract raw RR data for sections without NN intervals
+                    # Raw RR for sections without NN intervals of their own; only
+                    # used if no wider detection covers them (see its warnings)
                     raw_rr_fallback = {}
-                    if missing_nn:
-                        recording = st.session_state.get(
-                            "recording"
-                        ) or st.session_state.get(f"recording_{participant_id}")
-                        if recording:
-                            # Get section validations for timestamps
-                            validations_export = load_section_validations(
-                                participant_id, data_dir, project_path
+                    for sec_name in sections_to_export:
+                        if sec_name not in section_beats:
+                            continue
+                        first, end = section_beats[sec_name]
+                        raw_rr_fallback[sec_name] = [
+                            [
+                                int(
+                                    (ts - full_timestamps[first]).total_seconds() * 1000
+                                ),
+                                round(rr, 1),
+                            ]
+                            for ts, rr in zip(
+                                full_timestamps[first:end],
+                                full_rr["rr_values"][first:end],
                             )
-                            if validations_export and validations_export.get(
-                                "sections"
-                            ):
-                                for sec_name in missing_nn:
-                                    sec_validation = validations_export["sections"].get(
-                                        sec_name, {}
-                                    )
-                                    if sec_validation.get("is_valid"):
-                                        start_beat = sec_validation.get(
-                                            "start_event", {}
-                                        ).get("beat_idx", 0)
-                                        end_beat = sec_validation.get(
-                                            "end_event", {}
-                                        ).get("beat_idx", 0)
-                                        if end_beat > start_beat:
-                                            # Extract raw RR for this section
-                                            rr_list = recording.rr_values[
-                                                start_beat:end_beat
-                                            ]
-                                            ts_list = recording.timestamps[
-                                                start_beat:end_beat
-                                            ]
-                                            if rr_list and ts_list:
-                                                # Calculate timestamps relative to section start
-                                                section_start_ts = (
-                                                    ts_list[0] if ts_list else None
-                                                )
-                                                raw_rr_data = []
-                                                for i, (ts, rr) in enumerate(
-                                                    zip(ts_list, rr_list)
-                                                ):
-                                                    if section_start_ts:
-                                                        ts_ms = int(
-                                                            (
-                                                                ts - section_start_ts
-                                                            ).total_seconds()
-                                                            * 1000
-                                                        )
-                                                    else:
-                                                        ts_ms = i * int(
-                                                            rr
-                                                        )  # Fallback: cumulative RR
-                                                    raw_rr_data.append(
-                                                        [ts_ms, round(rr, 1)]
-                                                    )
-                                                if raw_rr_data:
-                                                    raw_rr_fallback[sec_name] = (
-                                                        raw_rr_data
-                                                    )
+                        ]
 
                     # Build v2.0 export
                     with st.spinner("Building export..."):
@@ -3564,6 +3905,11 @@ def render_rr_plot_fragment(participant_id: str):
                             raw_rr_fallback=raw_rr_fallback
                             if raw_rr_fallback
                             else None,
+                            recording_gaps=st.session_state.get(
+                                f"vns_recording_gaps_{participant_id}"
+                            ),
+                            section_beats=section_beats,
+                            recording_timestamps=full_timestamps,
                         )
 
                     # Show warnings
@@ -4280,6 +4626,8 @@ def render_rr_plot_fragment(participant_id: str):
 
     # Build figure
     fig = go.Figure()
+    # Every Nth beat is drawn; all indices refer to the complete data
+    step = plot_data.get("display_step", 1)
 
     # Get custom plot colors from settings
     plot_colors = get_plot_colors()
@@ -4319,8 +4667,8 @@ def render_rr_plot_fragment(participant_id: str):
         if good_ts:
             fig.add_trace(
                 ScatterType(
-                    x=good_ts,
-                    y=good_rr,
+                    x=good_ts[::step],
+                    y=good_rr[::step],
                     mode="markers+lines",
                     name="RR Intervals (valid)",
                     marker=dict(size=3, color=line_color),
@@ -4345,8 +4693,8 @@ def render_rr_plot_fragment(participant_id: str):
         # HRV Logger: Already cleaned, show all with custom color
         fig.add_trace(
             ScatterType(
-                x=plot_data["timestamps"],
-                y=plot_data["rr_values"],
+                x=plot_data["timestamps"][::step],
+                y=plot_data["rr_values"][::step],
                 mode="markers+lines",
                 name="RR Intervals",
                 marker=dict(size=3, color=line_color),
@@ -4637,7 +4985,11 @@ def render_rr_plot_fragment(participant_id: str):
         detect_new_key = f"detect_new_artifacts_{participant_id}"
         run_new_detection = st.session_state.get(detect_new_key, False)
         saved_artifact_data = st.session_state.get(f"artifacts_{participant_id}", {})
-        has_saved_artifacts = bool(saved_artifact_data.get("artifact_indices"))
+        # A detection that found nothing still counts, it must not be forgotten
+        has_saved_artifacts = bool(
+            saved_artifact_data.get("artifact_indices")
+        ) or saved_artifact_data.get("method") not in (None, "none")
+        has_saved_artifacts |= bool(saved_artifact_data.get("restored_from_save"))
         force_redetect = saved_artifact_data.get("force_redetect", False)
 
         # Fast path for marker-only updates (user clicked to mark/unmark)
@@ -4654,6 +5006,7 @@ def render_rr_plot_fragment(participant_id: str):
         elif run_new_detection or force_redetect:
             # User explicitly requested new detection - run it
             just_ran_detection = True
+            st.session_state.pop(f"unusable_records_{participant_id}", None)
             # Get scope settings
             scope_settings = st.session_state.get(
                 f"artifact_scope_settings_{participant_id}", {"scope": "full"}
@@ -5075,7 +5428,9 @@ def render_rr_plot_fragment(participant_id: str):
                         if total_beats_all > 0
                         else 0.0,
                         "method": artifact_method,
-                        "threshold": artifact_threshold,
+                        "threshold": artifact_threshold
+                        if artifact_method == "threshold"
+                        else None,
                         "scope": {
                             "type": "all_validated",
                             "sections": list(all_sections_results.keys()),
@@ -5087,7 +5442,7 @@ def render_rr_plot_fragment(participant_id: str):
                         "by_type": all_by_type,
                         "indices_by_type": all_indices_by_type,
                         "corrected_rr": full_corrected_rr,  # Merged from all sections
-                        "corrected_timestamps": timestamps_list,  # Full recording timestamps for NN save
+                        "corrected_timestamps": list(original_timestamps),
                         "original_rr": rr_list,  # Full recording original RR for NN save
                     }
 
@@ -5238,6 +5593,9 @@ def render_rr_plot_fragment(participant_id: str):
 
                 # Store scope info and detection parameters in result
                 artifact_result["scope"] = scope_info
+                artifact_result["threshold"] = (
+                    artifact_threshold if artifact_method == "threshold" else None
+                )
                 artifact_result["segment_beats"] = segment_beats  # legacy
                 artifact_result["window_s"] = window_s
 
@@ -5369,11 +5727,10 @@ def render_rr_plot_fragment(participant_id: str):
             saved_corrected_rr = saved_artifact_data.get("corrected_rr")
             saved_corrected_timestamps = saved_artifact_data.get("corrected_timestamps")
             saved_original_rr = saved_artifact_data.get("original_rr")
-            # restored_from_save flag available in saved_artifact_data if needed
 
             if saved_corrected_rr is not None:
                 corrected_rr_source = "fresh_detection"
-                is_restored = False
+                is_restored = saved_artifact_data.get("restored_from_save", False)
                 # Use saved timestamps/rr if available, otherwise fall back to scoped
                 if saved_corrected_timestamps is None:
                     saved_corrected_timestamps = scoped_timestamps
@@ -5403,6 +5760,7 @@ def render_rr_plot_fragment(participant_id: str):
                 if rr_list
                 else 0.0,
                 "method": saved_artifact_data.get("method", "loaded"),
+                "threshold": saved_artifact_data.get("threshold"),
                 "by_type": saved_artifact_data.get("by_type", {}),
                 "indices_by_type": saved_artifact_data.get("indices_by_type", {}),
                 "scope": saved_scope,
@@ -5419,6 +5777,10 @@ def render_rr_plot_fragment(participant_id: str):
                 "corrected_timestamps": saved_corrected_timestamps,
                 "original_rr": saved_original_rr,
                 "restored_from_save": is_restored,
+                "segment_boundaries": saved_artifact_data.get("segment_boundaries", []),
+                "independent_segment_analysis": saved_artifact_data.get(
+                    "independent_segment_analysis", False
+                ),
             }
         else:
             # No saved artifacts and no detection requested - empty result
@@ -5432,6 +5794,11 @@ def render_rr_plot_fragment(participant_id: str):
                 "by_type": {},
                 "no_detection_yet": True,
             }
+            if manual_artifacts:
+                # Marks without a detection: the save step corrects these beats
+                artifact_result["corrected_rr"] = rr_list
+                artifact_result["corrected_timestamps"] = timestamps_list
+                artifact_result["original_rr"] = rr_list
 
         # Get gap-adjacent indices from plot_data (beats immediately after gaps)
         gap_adjacent_indices = plot_data.get("gap_adjacent_indices", set())
@@ -5504,7 +5871,11 @@ def render_rr_plot_fragment(participant_id: str):
             artifact_result["gap_adjacent_excluded"] = len(gap_adjacent_excluded)
             artifact_result["segment_boundaries"] = segment_boundaries
 
-        # Apply user exclusions (manually unmarked detected artifacts)
+        # Keep every detected artifact, also those the user unmarked. Otherwise an
+        # unmarked beat could not be marked again or restored by a reset.
+        detected_result = artifact_result
+
+        # Apply user exclusions (manually unmarked detected artifacts), display only
         artifact_exclusions_key = f"artifact_exclusions_{participant_id}"
         user_exclusions = st.session_state.get(artifact_exclusions_key, set())
         if user_exclusions:
@@ -5543,7 +5914,17 @@ def render_rr_plot_fragment(participant_id: str):
             ]
             artifact_result["user_excluded_count"] = len(excluded_indices)
 
-        st.session_state[f"artifacts_{participant_id}"] = artifact_result
+        # Signal Inspection shows added-up RR intervals without the gaps. Saved
+        # intervals need the times of the recording.
+        nn_times = detected_result.get("corrected_timestamps")
+        if nn_times:
+            first = 0
+            if len(nn_times) < len(original_timestamps):
+                first = (detected_result.get("scope") or {}).get("offset", 0)
+            detected_result["corrected_timestamps"] = list(
+                original_timestamps[first : first + len(nn_times)]
+            )
+        st.session_state[f"artifacts_{participant_id}"] = detected_result
 
         # Rerun after new detection to update Quick Save expander with new artifact data
         if just_ran_detection:
@@ -5885,36 +6266,21 @@ def render_rr_plot_fragment(participant_id: str):
             indices_by_type = artifact_result.get("indices_by_type", {})
 
             if indices_by_type and any(indices_by_type.values()):
-                # Show artifacts by type with different colors (matching NeuroKit2 visualization)
+                # Show artifacts by type. All types use the configured artifact
+                # colour (Settings / ColorScheme, #25); the type is encoded by the
+                # marker symbol, so it is also readable without colour vision.
                 artifact_type_styles = {
-                    "ectopic": {
-                        "color": "#FFD700",
-                        "symbol": "x",
-                        "name": "Ectopic",
-                    },  # Gold
-                    "missed": {
-                        "color": "#FF4444",
-                        "symbol": "x",
-                        "name": "Missed (false neg)",
-                    },  # Red
-                    "extra": {
-                        "color": "#FFEB3B",
-                        "symbol": "x",
-                        "name": "Extra (false pos)",
-                    },  # Light yellow
-                    "longshort": {
-                        "color": "#FF00FF",
-                        "symbol": "x",
-                        "name": "Long/Short",
-                    },  # Magenta
+                    "ectopic": {"symbol": "x", "name": "Ectopic"},
+                    "missed": {"symbol": "triangle-down", "name": "Missed (false neg)"},
+                    "extra": {"symbol": "triangle-up", "name": "Extra (false pos)"},
+                    "longshort": {"symbol": "diamond", "name": "Long/Short"},
                 }
 
                 for artifact_type, indices in indices_by_type.items():
                     if not indices:
                         continue
                     style = artifact_type_styles.get(
-                        artifact_type,
-                        {"color": "orange", "symbol": "x", "name": artifact_type},
+                        artifact_type, {"symbol": "x", "name": artifact_type}
                     )
                     # Get timestamps and RR values for these indices
                     type_ts = [
@@ -5932,7 +6298,7 @@ def render_rr_plot_fragment(participant_id: str):
                                 name=f"{style['name']} ({len(type_ts)})",
                                 marker=dict(
                                     size=10,
-                                    color=style["color"],
+                                    color=artifact_color,
                                     symbol=style["symbol"],
                                     line=dict(width=2),
                                 ),
@@ -5948,7 +6314,11 @@ def render_rr_plot_fragment(participant_id: str):
                         mode="markers",
                         name=f"Artifacts ({method_used})",
                         marker=dict(
-                            size=8, color="orange", symbol="x", line=dict(width=2)
+                            # Respect the user's artifact colour (Settings, #25)
+                            size=8,
+                            color=artifact_color,
+                            symbol="x",
+                            line=dict(width=2),
                         ),
                         hovertemplate="Time: %{x}<br>RR: %{y} ms (ARTIFACT)<extra></extra>",
                     )
@@ -6022,12 +6392,19 @@ def render_rr_plot_fragment(participant_id: str):
                 corrected_rr = artifact_result.get("corrected_rr")
                 is_restored = artifact_result.get("restored_from_save", False)
 
-                if not nn_displayed and algo_count > 0 and corrected_rr is not None:
+                if not nn_displayed and corrected_rr is not None:
                     if len(corrected_rr) == len(timestamps_list):
+                        corrected_rr = nn_from_final_artifacts(
+                            rr_list,
+                            corrected_rr,
+                            set(artifact_result["artifact_indices"])
+                            | set(manual_artifact_indices),
+                            detection_segment_starts(artifact_result),
+                        )
                         fig.add_trace(
                             ScatterType(
-                                x=timestamps_list,
-                                y=corrected_rr,
+                                x=timestamps_list[::step],
+                                y=corrected_rr[::step],
                                 mode="lines",
                                 name="Corrected (NN)",
                                 line=dict(
@@ -6043,7 +6420,7 @@ def render_rr_plot_fragment(participant_id: str):
                         manual_count = len(manual_artifact_indices)
                         if manual_count > 0:
                             st.info(
-                                f"Correction preview (not saved): {algo_count} algorithm artifacts. {manual_count} manual artifacts marked."
+                                f"Correction preview (not saved): {algo_count} detected and {manual_count} manually marked artifacts corrected"
                             )
                         else:
                             st.info(
@@ -6645,10 +7022,7 @@ def render_rr_plot_fragment(participant_id: str):
                 manual_artifacts = st.session_state[manual_artifact_key]
                 artifact_exclusions = st.session_state[artifact_exclusions_key]
 
-                # Get original index for this beat
-                original_idx = plot_data.get(
-                    "original_indices", list(range(len(timestamps)))
-                )[nearest_idx]
+                original_idx = nearest_idx
                 clicked_rr = rr_values[nearest_idx]
                 clicked_ts_str = (
                     get_pandas()
@@ -7644,29 +8018,14 @@ def main():
                                 merged.get("excluded_artifact_indices", [])
                             )
 
-                            # For algorithm artifacts, merge and track sections
-                            if merged.get("algorithm_artifact_indices"):
-                                sections_info = merged.get("sections_info", {})
-                                # Get method from first section (they might differ)
-                                first_section = (
-                                    list(sections_info.values())[0]
-                                    if sections_info
-                                    else {}
-                                )
-                                loaded_artifact_data = {
-                                    "artifact_indices": merged.get(
-                                        "algorithm_artifact_indices", []
-                                    ),
-                                    "indices_by_type": merged.get(
-                                        "indices_by_type", {}
-                                    ),
-                                    "method": first_section.get("method"),
-                                    "restored_from_save": True,
-                                    "sections_info": sections_info,  # Track per-section info
-                                }
-                                st.session_state[artifacts_key_load] = (
-                                    loaded_artifact_data
-                                )
+                            # Rebuilt with the RR data once the recording is loaded
+                            st.session_state[artifacts_key_load] = {
+                                "artifact_indices": merged.get(
+                                    "algorithm_artifact_indices", []
+                                ),
+                                "restored_from_save": True,
+                                "saved_records": saved["sections"],
+                            }
 
                             # Store info for persistent notification
                             total_algo = len(
@@ -7713,6 +8072,10 @@ def main():
                                     "restored_from_save": True,
                                     "section_key": saved.get("section_key", "_full"),
                                 }
+                                if not saved.get("corrected_rr"):
+                                    loaded_artifact_data["saved_records"] = {
+                                        "_full": {**saved, "scope": None}
+                                    }
                                 # Include scope and corrected_rr if present (v1.2+)
                                 if "scope" in saved:
                                     loaded_artifact_data["scope"] = saved["scope"]
@@ -7905,6 +8268,10 @@ def main():
                         st.session_state[
                             f"vns_multiple_files_{selected_participant}"
                         ] = vns_has_multiple_files
+                        # Keep file gaps for the v2 export (not persisted elsewhere)
+                        st.session_state[
+                            f"vns_recording_gaps_{selected_participant}"
+                        ] = gaps or []
 
                         if file_segments and len(file_segments) > 1:
                             with st.expander(
@@ -8133,6 +8500,82 @@ def main():
                             "timestamps": list(timestamps),
                             "rr_values": list(rr_values),
                         }
+
+                        # Complete a detection loaded from file (indices only)
+                        loaded_detection = st.session_state.get(
+                            f"artifacts_{selected_participant}", {}
+                        )
+                        if loaded_detection.get("saved_records"):
+                            from rrational.gui.persistence import (
+                                load_nn_intervals,
+                                load_section_validations,
+                            )
+
+                            nn_location = {
+                                "data_dir": st.session_state.get("data_dir"),
+                                "project_path": st.session_state.get("current_project"),
+                            }
+                            validated_beats = section_beat_ranges(
+                                load_section_validations(
+                                    selected_participant, *nn_location.values()
+                                ),
+                                timestamps,
+                            )
+                            saved_nn = load_nn_intervals(
+                                selected_participant, **nn_location
+                            )
+                            records, unusable = records_matching_recording(
+                                loaded_detection["saved_records"],
+                                (saved_nn or {}).get("sections") or {},
+                                validated_beats,
+                                timestamps,
+                            )
+                            if unusable:
+                                st.session_state[
+                                    f"unusable_records_{selected_participant}"
+                                ] = unusable
+                                st.session_state[
+                                    f"artifact_exclusions_{selected_participant}"
+                                ] = {
+                                    i
+                                    for record in records.values()
+                                    for i in record.get("excluded_artifact_indices")
+                                    or []
+                                }
+                                st.session_state[
+                                    f"artifacts_{selected_participant}"
+                                ] = {}
+                            # Marks set on a thinned plot have another plot_idx
+                            for mark in st.session_state.get(
+                                f"manual_artifacts_{selected_participant}", []
+                            ):
+                                i = mark.get("original_idx")
+                                if (
+                                    "plot_idx" in mark
+                                    and isinstance(i, int)
+                                    and 0 <= i < len(rr_values)
+                                    and rr_values[i] == mark.get("rr_value")
+                                ):
+                                    mark["plot_idx"] = i
+
+                            restored = restore_detection(
+                                records, validated_beats, timestamps, rr_values
+                            )
+                            if restored:
+                                st.session_state[
+                                    f"artifacts_{selected_participant}"
+                                ] = restored
+
+                        if unusable := st.session_state.get(
+                            f"unusable_records_{selected_participant}"
+                        ):
+                            st.warning(
+                                "The saved artifact detection does not fit this "
+                                f"recording ({', '.join(unusable)}) and is not used. "
+                                "Up to v0.9.3, recordings from 10,000 beats were "
+                                "checked on thinned data. Please run the detection "
+                                "again."
+                            )
 
                         # Register I / R / Left / Right keyboard shortcuts. Defined
                         # outside the @st.fragment so on_click triggers a full app
@@ -8834,7 +9277,15 @@ def main():
                     artifact_result = st.session_state.get(artifact_key, {})
 
                     if artifact_result:
-                        total_artifacts = artifact_result.get("total_artifacts", 0)
+                        total_artifacts = len(
+                            final_artifact_indices(
+                                artifact_result.get("artifact_indices"),
+                                [],
+                                st.session_state.get(
+                                    f"artifact_exclusions_{selected_participant}"
+                                ),
+                            )
+                        )
                         by_type = artifact_result.get("by_type", {})
 
                         # Include manual artifacts in total count
@@ -9035,12 +9486,14 @@ def main():
                             algo_indices = set(
                                 artifact_result_export.get("artifact_indices", [])
                             )
-                            manual_indices = set(
-                                art.get("plot_idx", -1) for art in manual_artifacts
+                            all_artifact_idx = final_artifact_indices(
+                                algo_indices,
+                                manual_artifacts,
+                                st.session_state.get(
+                                    f"artifact_exclusions_{selected_participant}"
+                                ),
                             )
-                            all_artifact_idx = algo_indices | manual_indices
 
-                            # Use corrected RR from NeuroKit2's signal_fixpeaks (stored in artifact_result)
                             corrected_rr = artifact_result_export.get(
                                 "corrected_rr", rr_export
                             )
@@ -9048,6 +9501,12 @@ def main():
                                 rr_export
                             ):
                                 corrected_rr = rr_export
+                            corrected_rr = nn_from_final_artifacts(
+                                rr_export,
+                                corrected_rr,
+                                all_artifact_idx,
+                                detection_segment_starts(artifact_result_export),
+                            )
 
                             # Create DataFrame for export
                             import io
@@ -9069,8 +9528,8 @@ def main():
                                         "nn_ms": round(rr_corr, 1),
                                         "is_artifact": is_artifact,
                                         "artifact_source": "algorithm"
-                                        if i in algo_indices
-                                        else ("manual" if i in manual_indices else ""),
+                                        if is_artifact and i in algo_indices
+                                        else ("manual" if is_artifact else ""),
                                     }
                                 )
 
@@ -11546,6 +12005,11 @@ def main():
                             undo_key = f"event_undo_stack_{selected_participant}"
                             if undo_key in st.session_state:
                                 st.session_state[undo_key] = []
+                            # Drop stale event-row widget values so the dropdowns
+                            # re-initialise from the reloaded events (issue #18)
+                            from rrational.gui.shared import clear_event_widget_state
+
+                            clear_event_widget_state(selected_participant)
                             show_toast(
                                 f"Reset {selected_participant} to original events from raw data",
                                 icon="success",
@@ -11797,6 +12261,11 @@ def main():
                                                 method=artifacts_data.get(
                                                     "method", "threshold"
                                                 ),
+                                                threshold_pct=(
+                                                    artifacts_data["threshold"] * 100
+                                                    if artifacts_data.get("threshold")
+                                                    else None
+                                                ),
                                                 total=artifacts_data.get(
                                                     "total_artifacts", 0
                                                 ),
@@ -11907,7 +12376,7 @@ def main():
 
                                         software_versions = (
                                             {
-                                                "rrational": "0.7.0",
+                                                "rrational": __version__,
                                                 "neurokit2": getattr(
                                                     nk, "__version__", "unknown"
                                                 ),
@@ -11921,7 +12390,7 @@ def main():
                                         export_data = RRationalExport(
                                             participant_id=selected_participant,
                                             export_timestamp=now,
-                                            exported_by="RRational v0.7.0",
+                                            exported_by=f"RRational v{__version__}",
                                             source_app=source_app,
                                             source_file_paths=[
                                                 str(p) for p in source_paths

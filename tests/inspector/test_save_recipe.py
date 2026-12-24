@@ -219,7 +219,9 @@ def test_save_recipe_writes_runnable_script(main_window, tmp_path, monkeypatch):
     src = recipe.read_text(encoding="utf-8")
     ast.parse(src)
     assert "recipe_target.csv" in src
-    assert "clean_rr_intervals" in src
+    # The recipe replays the detection the session used, not a basic cleaning
+    assert "detect_artifacts_fixpeaks(" in src
+    assert "clean_rr_intervals" not in src
 
 
 def test_save_recipe_with_empty_history_still_writes(main_window):

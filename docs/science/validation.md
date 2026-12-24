@@ -46,7 +46,7 @@ The underlying recordings contain identifiable participant data and are therefor
 - **RRational mode**: `freq_method="kubios"` — the Kubios-aligned pipeline added in v0.9.3.
 - **Kubios settings**: Defaults as documented in the Kubios batch-export CSV header.
 
-To make the two tools comparable, RRational's Kubios-aligned mode mirrors the Kubios processing chain. RRational's *default* (`freq_method="neurokit"`) instead follows NeuroKit2 conventions (notably normalized spectral power), which are not directly comparable to Kubios absolute-power output — see the [Kubios Compatibility Guide](../user-guide/kubios-compatibility.md).
+To make the two tools comparable, RRational's Kubios-aligned mode mirrors the Kubios processing chain. RRational's *default* (`freq_method="neurokit"`) instead follows NeuroKit2 conventions (no Smoothness Priors detrending, different Welch window): powers are also in ms², but not directly comparable to Kubios output — see the [Kubios Compatibility Guide](../user-guide/kubios-compatibility.md).
 
 | Processing step | Kubios HRV Scientific v4.3.0 | RRational (`freq_method="kubios"`) |
 |---|---|---|
@@ -166,7 +166,7 @@ Implemented: NeuroKit2's `intervals_process(method="kubios")` uses this algorith
 > *IEEE Transactions on Biomedical Engineering, 49*(2), 172–175.
 > DOI: [10.1109/10.979357](https://doi.org/10.1109/10.979357)
 
-Implemented in Kubios-compatible mode (`freq_method="kubios"`): `nk.signal_detrend(method="tarvainen2002", regularization=500)`.
+Implemented in Kubios-compatible mode (`freq_method="kubios"`): an exact banded solver for the smoothness-priors equation, λ = 500 (NeuroKit2's own version leaves the last samples undetrended and runs out of memory on long sections).
 
 ### Berntson et al. 1997 (HRV committee consensus)
 > **Berntson, G. G., Bigger, J. T., Eckberg, D. L., Grossman, P., Kaufmann, P. G., Malik, M., Nagaraja, H. N., Porges, S. W., Saul, J. P., Stone, P. H., & van der Molen, M. W. (1997).**

@@ -73,6 +73,22 @@ def _grade_letter_for_rate(rate: float) -> str:
     return _LETTER_GRADE_MAP.get(grade, "?")
 
 
+def correct_beats(v: np.ndarray, indices) -> np.ndarray:
+    """Interpolate exactly the beats in ``indices`` (positions in ``v``).
+
+    Same rule as :func:`detect_artifacts`: NaN gap markers stay in place and
+    the finite beats form one series.
+    """
+    from rrational.cleaning.quality import interpolate_artifacts
+
+    finite = np.isfinite(v)
+    position = np.cumsum(finite) - 1
+    local = [int(position[i]) for i in indices if 0 <= i < len(v) and finite[i]]
+    corrected = v.astype(np.float64).copy()
+    corrected[finite] = interpolate_artifacts(v[finite], local)
+    return corrected
+
+
 def detect_artifacts(v: np.ndarray) -> PreprocessingResult:
     """Run NK2's Kubios fixpeaks on the RR-ms array ``v``.
 
