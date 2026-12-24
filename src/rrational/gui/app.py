@@ -774,11 +774,19 @@ def saved_state_is_current(
     marks = {m.get("original_idx") for m in manual_artifacts or ()}
     if marks != {m.get("original_idx") for m in saved["manual_artifacts"]}:
         return False
+    if any("plot_idx" not in m for m in saved["manual_artifacts"]):
+        return False  # set in the inspector up to v0.9.3, never applied
     if set(exclusions or ()) != set(saved["excluded_artifact_indices"]):
         return False
     nn = load_nn_intervals(participant_id, data_dir=data_dir, project_path=project_path)
-    names = artifact_data.get("sections_results") or {"_full"}
-    return set(names) <= set((nn or {}).get("sections") or {})
+    nn_sections = (nn or {}).get("sections") or {}
+    # Marks set in the inspector change the artifact file after the NN data
+    return all(
+        name in nn_sections
+        and str(nn_sections[name].get("corrected_at") or "")
+        >= str((saved["sections_info"].get(name) or {}).get("saved_at") or "")
+        for name in artifact_data.get("sections_results") or ["_full"]
+    )
 
 
 def save_section_results(
@@ -8494,6 +8502,31 @@ def main():
                                 st.session_state[
                                     f"artifacts_{selected_participant}"
                                 ] = restored
+
+                            # Marks set in the inspector up to v0.9.3 have no
+                            # plot_idx. Use those whose value fits the beat.
+                            misplaced = 0
+                            for mark in st.session_state.get(
+                                f"manual_artifacts_{selected_participant}", []
+                            ):
+                                if "plot_idx" in mark:
+                                    continue
+                                i, rr = mark.get("original_idx"), mark.get("rr_value")
+                                if (
+                                    isinstance(i, int)
+                                    and 0 <= i < len(rr_values)
+                                    and rr is not None
+                                    and abs(rr_values[i] - rr) < 1
+                                ):
+                                    mark["plot_idx"] = i
+                                else:
+                                    misplaced += 1
+                            if misplaced:
+                                st.warning(
+                                    f"{misplaced} mark(s) from the inspector do not "
+                                    "fit this recording and are not applied. Please "
+                                    "check the plot and mark these beats again."
+                                )
 
                         # Register I / R / Left / Right keyboard shortcuts. Defined
                         # outside the @st.fragment so on_click triggers a full app

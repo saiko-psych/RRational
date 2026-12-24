@@ -1037,6 +1037,99 @@ def save_artifact_corrections(
     return artifact_file
 
 
+def sync_external_marks(
+    participant_id: str,
+    marks: list[dict],
+    *,
+    source: str,
+    sections: dict[str, tuple[int, int]],
+    project_path: Path | None = None,
+    folder: Path | None = None,
+) -> None:
+    """Replace the marks of another program (``source``) in the artifact file.
+
+    Detected artifacts and marks set in the app stay as they are. ``marks`` have
+    the position in the recording as ``original_idx`` and ``plot_idx``.
+    ``sections`` (first beat, end exclusive) are used for marks that lie outside
+    every saved detection. ``folder`` replaces the default location.
+    """
+    from datetime import datetime
+
+    if folder is None:
+        folder = get_processed_dir(project_path=project_path)
+    artifact_file = folder / f"{participant_id}_artifacts.yml"
+    data = {}
+    if artifact_file.exists():
+        with open(artifact_file, "r", encoding="utf-8") as f:
+            data = yaml.safe_load(f) or {}
+        if "sections" not in data:
+            return  # written before v1.3, converted when the app saves it next
+    records = data.setdefault("sections", {})
+    now = datetime.now().isoformat()
+    changed = False
+    placed = set()
+
+    for name, record in records.items():
+        scope = record.get("scope") or {}
+        if name == "_full":
+            inside = marks
+        elif scope.get("length") is None:
+            continue  # indices relative to the section (up to v0.9.3)
+        else:
+            start = scope.get("offset", 0)
+            end = start + scope["length"]
+            inside = [m for m in marks if start <= m["original_idx"] < end]
+        placed |= {m["original_idx"] for m in inside}
+        old = record.get("manual_artifacts") or []
+        own = [m for m in old if m.get("source") != source]
+        known = {m.get("original_idx") for m in own}
+        new = own + [m for m in inside if m["original_idx"] not in known]
+        before = {m.get("original_idx") for m in old}
+        added = {m["original_idx"] for m in new} - before
+        if not added and len(new) == len(old):
+            continue
+        record["manual_artifacts"] = new
+        # A new mark is the latest decision about this beat
+        record["excluded_artifact_indices"] = [
+            i for i in record.get("excluded_artifact_indices") or [] if i not in added
+        ]
+        record["saved_at"] = now
+        changed = True
+
+    for name, (start, end) in sections.items():
+        inside = [
+            m
+            for m in marks
+            if start <= m["original_idx"] < end and m["original_idx"] not in placed
+        ]
+        if inside and name not in records:
+            records[name] = {
+                "algorithm_artifact_indices": [],
+                "algorithm_method": "none",
+                "algorithm_threshold": None,
+                "manual_artifacts": inside,
+                "excluded_artifact_indices": [],
+                "scope": {
+                    "type": "section",
+                    "name": name,
+                    "offset": start,
+                    "length": end - start,
+                },
+                "saved_at": now,
+            }
+            changed = True
+
+    if changed:
+        data.update(
+            participant_id=participant_id,
+            format_version="1.3",
+            source_type="rrational_toolkit",
+            last_modified=now,
+        )
+        with open(artifact_file, "w", encoding="utf-8") as f:
+            yaml.safe_dump(data, f, default_flow_style=False, allow_unicode=True)
+
+
 def load_artifact_corrections(
     participant_id: str,
     data_dir: str | None = None,

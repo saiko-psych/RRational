@@ -461,3 +461,51 @@ def test_export_applies_marks_without_a_detection(main_window):
     assert [i for i, row in enumerate(section.nn_intervals.data) if row[2]] == [50]
     assert section.nn_correction.method == "manual"
     assert section.artifact_detection is None
+
+
+def test_marks_on_an_opened_export_use_recording_beats(main_window, tmp_path):
+    """Position 50 of a section that starts at beat 100 is beat 150."""
+    from rrational.gui.persistence import (
+        load_artifact_corrections,
+        save_artifact_corrections,
+    )
+    from rrational.gui.project import ProjectManager
+    from rrational.inspector.data_loader import InspectorData, SectionMeta
+    from rrational.inspector.export import export_inspector_to_rrational
+
+    pm = ProjectManager.create_project(tmp_path / "Proj", name="Proj")
+    main_window.set_active_project(pm)
+    t = 1_700_000_000 + 0.8 * np.arange(400)
+    v = 800 + 20 * np.random.default_rng(1).standard_normal(400)
+    data = InspectorData(
+        t=t, v=v, sections=[SectionMeta("s", float(t[100]), float(t[-1]), 300)]
+    )
+    path = tmp_path / "P01.rrational"
+    export_inspector_to_rrational(data, path, participant_id="P01")
+    save_artifact_corrections(
+        "P01",
+        [],
+        set(),
+        project_path=pm.project_path,
+        algorithm_artifacts=[200],
+        algorithm_method="lipponen2019",
+        scope={"type": "section", "name": "s", "offset": 100, "length": 300},
+        section_key="s",
+    )
+
+    main_window.open_path(path)
+    plot = main_window._browse_tab._plot
+    panel = main_window._browse_tab._preprocessing_panel
+    panel._on_detect_clicked()
+    plot.set_manual_mark_mode(True)
+    _click_at_beat(plot, 50)
+    assert plot.manual_added_indices() == {50}
+
+    saved = load_artifact_corrections("P01", project_path=pm.project_path)["sections"]
+    assert saved.keys() == {"s"}
+    assert saved["s"]["algorithm_artifact_indices"] == [200]
+    assert [m["original_idx"] for m in saved["s"]["manual_artifacts"]] == [150]
+
+    main_window.close_all_datasets()
+    main_window.open_path(path)
+    assert plot.manual_added_indices() == {50}

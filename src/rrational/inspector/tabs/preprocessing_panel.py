@@ -18,7 +18,6 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-import numpy as np
 from qtpy.QtCore import Qt  # noqa: F401 — used inline for setTextFormat(Qt.RichText)
 from qtpy.QtWidgets import (
     QCheckBox,
@@ -433,7 +432,7 @@ class PreprocessingPanel(QWidget):
     def _try_restore_artifacts(self, data: "InspectorData") -> None:
         """Look for {pid}_artifacts.yml for the active dataset; if found,
         restore the result + plot overlay + status."""
-        from rrational.gui.persistence import load_artifact_corrections
+        from rrational.inspector.artifact_store import load_marks
         from rrational.inspector.preprocessing import (
             PreprocessingResult,
             _grade_for_rate,
@@ -448,9 +447,7 @@ class PreprocessingPanel(QWidget):
         proj = getattr(self._main_window, "_project", None)
         project_path = proj.project_path if proj is not None else None
         try:
-            entry = load_artifact_corrections(
-                pid, project_path=project_path, section_key="_full"
-            )
+            entry = load_marks(ds, project_path)
         except Exception:
             entry = None
         if entry is None:
@@ -736,48 +733,23 @@ class PreprocessingPanel(QWidget):
         already had on the plot — re-running Detect doesn't wipe
         hand-edits.
         """
-        from rrational.gui.persistence import save_artifact_corrections
+        from rrational.inspector.artifact_store import save_marks
 
         active_idx = self._main_window._active_idx
         if active_idx is None or active_idx >= len(self._main_window._datasets):
             return
         ds = self._main_window._datasets[active_idx]
-        pid = Path(ds.name).stem
         proj = getattr(self._main_window, "_project", None)
-        project_path = proj.project_path if proj is not None else None
-
-        # PreprocessingResult.by_type is {label: count}; the streamlit
-        # schema wants {label: [indices]}. We don't have per-index type
-        # info — pass the (count-typed) data through as best-effort
-        # provenance. Streamlit reads only the algorithm_artifact_indices
-        # for actual analysis, so this is information-preserving.
-        indices_by_type = {k: [] for k in (result.by_type or {}).keys()}
-
         plot = self._main_window._browse_tab._plot
-        added = plot.manual_added_indices()
-        removed = plot.manual_removed_indices()
-        manual_artifacts = []
-        for i in sorted(added):
-            if 0 <= i < len(data.v):
-                rr_val = float(data.v[i]) if np.isfinite(data.v[i]) else None
-                ts_val = float(data.t[i]) if np.isfinite(data.t[i]) else None
-                manual_artifacts.append(
-                    {
-                        "original_idx": int(i),
-                        "rr_value": rr_val,
-                        "timestamp": ts_val,
-                    }
-                )
         try:
-            save_artifact_corrections(
-                participant_id=pid,
-                manual_artifacts=manual_artifacts,
-                artifact_exclusions=[int(i) for i in sorted(removed)],
-                algorithm_artifacts=[int(i) for i in result.indices],
-                algorithm_method="lipponen2019",
-                indices_by_type=indices_by_type,
-                section_key="_full",
-                project_path=project_path,
+            save_marks(
+                ds,
+                proj.project_path if proj is not None else None,
+                detected=result.indices,
+                method="lipponen2019",
+                by_type=result.by_type,
+                added=plot.manual_added_indices(),
+                removed=plot.manual_removed_indices(),
             )
         except Exception:  # pragma: no cover - autosave must not crash detect
             pass
@@ -889,37 +861,25 @@ class PreprocessingPanel(QWidget):
         ``ds`` keeps its hand edits because save_artifact_corrections
         rewrites the whole document — see note below).
         """
-        from rrational.gui.persistence import (
-            load_artifact_corrections,
-            save_artifact_corrections,
-        )
+        from rrational.inspector.artifact_store import load_marks, save_marks
 
-        pid = Path(ds.name).stem
         proj = getattr(self._main_window, "_project", None)
         project_path = proj.project_path if proj is not None else None
 
         # Preserve any existing manual / excluded marks for this pid by
         # reading them back BEFORE overwriting the algorithm set.
-        prior = None
         try:
-            prior = load_artifact_corrections(
-                pid, project_path=project_path, section_key="_full"
-            )
+            prior = load_marks(ds, project_path) or {}
         except Exception:
-            prior = None
-        manual_artifacts = (prior or {}).get("manual_artifacts") or []
-        artifact_exclusions = list((prior or {}).get("excluded_artifact_indices") or [])
-
-        indices_by_type = {k: [] for k in (result.by_type or {}).keys()}
-        save_artifact_corrections(
-            participant_id=pid,
-            manual_artifacts=manual_artifacts,
-            artifact_exclusions=[int(i) for i in artifact_exclusions],
-            algorithm_artifacts=[int(i) for i in result.indices],
-            algorithm_method="lipponen2019",
-            indices_by_type=indices_by_type,
-            section_key="_full",
-            project_path=project_path,
+            prior = {}
+        save_marks(
+            ds,
+            project_path,
+            detected=result.indices,
+            method="lipponen2019",
+            by_type=result.by_type,
+            added={m["original_idx"] for m in prior.get("manual_artifacts") or []},
+            removed=prior.get("excluded_artifact_indices") or [],
         )
 
     def _export_dataset_silent(self, ds, result) -> str | None:
@@ -952,16 +912,10 @@ class PreprocessingPanel(QWidget):
         out_path = out_dir / f"{pid}.rrational"
         try:
             # Batch runs keep the marks saved earlier for this recording
-            from rrational.gui.persistence import load_artifact_corrections
+            from rrational.inspector.artifact_store import load_marks
 
-            saved = (
-                load_artifact_corrections(
-                    pid,
-                    project_path=proj.project_path if proj is not None else None,
-                    section_key="_full",
-                )
-                or {}
-            )
+            project_path = proj.project_path if proj is not None else None
+            saved = load_marks(ds, project_path) or {}
             export_inspector_to_rrational(
                 ds.data,
                 out_path,
@@ -976,9 +930,7 @@ class PreprocessingPanel(QWidget):
                 manual_removed={
                     int(i) for i in saved.get("excluded_artifact_indices") or []
                 },
-                exclusions=load_exclusion_zones(
-                    pid, project_path=proj.project_path if proj is not None else None
-                ),
+                exclusions=load_exclusion_zones(pid, project_path=project_path),
             )
         except Exception:
             return None
@@ -1167,7 +1119,7 @@ class PreprocessingPanel(QWidget):
         :meth:`_autosave_artifacts` schema so the Streamlit app reads back
         a consistent v1.3 file regardless of which app produced it.
         """
-        from rrational.gui.persistence import save_artifact_corrections
+        from rrational.inspector.artifact_store import save_marks
 
         marks = self._main_window._browse_tab._plot.manual_added_indices()
         if self._last_result is not None and self._last_result.corrected_v is not None:
@@ -1187,50 +1139,19 @@ class PreprocessingPanel(QWidget):
         ):
             return
         ds = self._main_window._datasets[active_idx]
-        pid = Path(ds.name).stem
         proj = getattr(self._main_window, "_project", None)
-        project_path = proj.project_path if proj is not None else None
-
         plot = self._main_window._browse_tab._plot
-        added = plot.manual_added_indices()
-        removed = plot.manual_removed_indices()
-
-        # Streamlit expects manual_artifacts entries to be dicts with at
-        # least original_idx, rr_value, timestamp. We synthesise these
-        # from the inspector's (t, v) cache.
-        manual_artifacts = []
-        for i in sorted(added):
-            if 0 <= i < len(data.v):
-                rr_val = float(data.v[i]) if np.isfinite(data.v[i]) else None
-                ts_val = float(data.t[i]) if np.isfinite(data.t[i]) else None
-                manual_artifacts.append(
-                    {
-                        "original_idx": int(i),
-                        "rr_value": rr_val,
-                        "timestamp": ts_val,
-                    }
-                )
-
-        algo_indices = (
-            [int(i) for i in self._last_result.indices]
-            if self._last_result is not None
-            else []
-        )
-        indices_by_type = (
-            {k: [] for k in (self._last_result.by_type or {}).keys()}
-            if self._last_result is not None
-            else {}
-        )
+        result = self._last_result
+        detected = result.indices if result is not None else ()
         try:
-            save_artifact_corrections(
-                participant_id=pid,
-                manual_artifacts=manual_artifacts,
-                artifact_exclusions=[int(i) for i in sorted(removed)],
-                algorithm_artifacts=algo_indices,
-                algorithm_method="lipponen2019" if algo_indices else None,
-                indices_by_type=indices_by_type,
-                section_key="_full",
-                project_path=project_path,
+            save_marks(
+                ds,
+                proj.project_path if proj is not None else None,
+                detected=detected,
+                method="lipponen2019" if len(detected) else None,
+                by_type=result.by_type if result is not None else None,
+                added=plot.manual_added_indices(),
+                removed=plot.manual_removed_indices(),
             )
         except Exception:  # pragma: no cover - autosave must not crash UI
             pass

@@ -89,6 +89,9 @@ detail.
   with bootstrap 95% CI bands (`Tools → Compare HRV curves…`).
 - **Annotation and exclusion stripes** — drag-select to mark labeled
   time ranges (annotations) or skip bad sections (exclusions).
+- **Shared artifact marks** — beats you mark in a `.rrational` file reach the
+  Streamlit app: reopen the participant there and export again. The file must
+  have been exported by a version after 0.9.3.
 - **Colorblind-safe palette** — default Okabe-Ito scheme, switchable
   under `Edit → Preferences → Color Scheme`.
 - **BIDS-physio + PRISM exports** — standards-compliant export of
