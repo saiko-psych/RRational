@@ -36,6 +36,8 @@ QHeaderView so individual call sites don't need per-widget overrides.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from qtpy.QtWidgets import QApplication
 
 # ---------------------------------------------------------------------------
@@ -145,6 +147,11 @@ def scaled(px: int | float) -> int:
     return round(px * _CURRENT_SCALE)
 
 
+def _asset(name: str) -> str:
+    """Absolute path of a bundled asset, with the slashes QSS expects."""
+    return (Path(__file__).resolve().parent.parent / "assets" / name).as_posix()
+
+
 def _qss_for(p: dict[str, str], scale: float = 1.0) -> str:
     """Render the full QSS string with the given palette ``p``.
 
@@ -164,6 +171,7 @@ def _qss_for(p: dict[str, str], scale: float = 1.0) -> str:
     scale = min(2.0, max(0.7, float(scale)))
     body_px = max(9, round(13 * scale))
     caption_px = max(8, round(11 * scale))
+    shade = "light" if p is _LIGHT else "dark"
     return f"""
     /* ===================== Base ===================== */
     QWidget {{
@@ -364,6 +372,26 @@ def _qss_for(p: dict[str, str], scale: float = 1.0) -> str:
         border-color: {p["border_subtle"]};
     }}
 
+    /* Workflow step that is not reachable yet. */
+    QPushButton[stepLocked="true"] {{
+        background-color: {p["bg_surface"]};
+        color: {p["text_secondary"]};
+        border-color: {p["border_subtle"]};
+        padding: 6px 2px;
+    }}
+
+    QPushButton[iconOnly="true"] {{
+        image: url("{_asset(f"copy_{shade}.svg")}");
+        padding: 0;
+        min-height: 0;
+    }}
+
+    /* Small buttons inside table rows. */
+    QPushButton[compact="true"] {{
+        padding: 0 4px;
+        min-height: 20px;
+    }}
+
     /* Primary-action variant — opt-in via setProperty("primary", True).
        Amber fill, white text. The hover state lightens; pressed darkens. */
     QPushButton[primary="true"] {{
@@ -469,6 +497,17 @@ def _qss_for(p: dict[str, str], scale: float = 1.0) -> str:
     QSpinBox::up-button:hover, QDoubleSpinBox::up-button:hover,
     QSpinBox::down-button:hover, QDoubleSpinBox::down-button:hover {{
         background-color: {p["accent_soft"]};
+    }}
+
+    QComboBox::down-arrow, QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{
+        image: url("{_asset(f"arrow_down_{shade}.svg")}");
+        width: 10px;
+        height: 10px;
+    }}
+    QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{
+        image: url("{_asset(f"arrow_up_{shade}.svg")}");
+        width: 10px;
+        height: 10px;
     }}
 
     /* ===================== Tables ===================== */

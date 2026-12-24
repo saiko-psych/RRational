@@ -51,6 +51,24 @@ def _isolate_color_scheme_dir(tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_saved_edits(tmp_path, monkeypatch):
+    """Keep zones, annotations and results out of the real ``~/.rrational``.
+
+    Tests used to save them there, next to the developer's own recordings, and
+    a zone left by one test showed up in the next.
+    """
+    from rrational.inspector import (
+        annotation_persistence,
+        exclusion_persistence,
+        results_persistence,
+    )
+
+    for module in (annotation_persistence, exclusion_persistence, results_persistence):
+        folder = tmp_path / "home" / module.__name__.rsplit(".", 1)[1]
+        monkeypatch.setattr(module, "_DEFAULT_DIR", folder)
+
+
+@pytest.fixture(autouse=True)
 def _delete_closed_windows():
     """Really delete the windows a test has closed.
 

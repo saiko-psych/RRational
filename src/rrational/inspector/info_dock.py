@@ -115,8 +115,10 @@ class _CopyableLabel(QWidget):
 
         from rrational.inspector.style.theme import scaled
 
-        self._copy_btn = QPushButton("⧉", self)
+        self._copy_btn = QPushButton(self)  # icon comes from the theme
         self._copy_btn.setFlat(True)
+        # An image, not the "⧉" character: fallback fonts cut that in half.
+        self._copy_btn.setProperty("iconOnly", True)
         # Scale with the UI-zoom factor so the glyph doesn't clip at high zoom.
         self._copy_btn.setFixedWidth(scaled(22))
         self._copy_btn.setFixedHeight(scaled(22))

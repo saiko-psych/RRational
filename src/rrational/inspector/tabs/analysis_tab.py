@@ -76,6 +76,7 @@ try:
 except ImportError:  # pragma: no cover - defensive
     HRV_REFERENCE_VALUES = {}
 from rrational.inspector.exclusion_persistence import ExclusionZone
+from rrational.inspector.scroll_area import guard_wheel, scrollable
 from rrational.inspector.tabs.base import InspectorTab
 
 if TYPE_CHECKING:
@@ -2209,7 +2210,10 @@ class AnalysisTab(InspectorTab):
 
         super().__init__(main_window, parent)
 
-        outer = QVBoxLayout(self)
+        page = QVBoxLayout(self)
+        page.setContentsMargins(0, 0, 0, 0)
+        content = QWidget(self)
+        outer = QVBoxLayout(content)
         outer.setContentsMargins(8, 8, 8, 8)
 
         # Top-of-tab HRV basics expander. Content adapted from
@@ -2285,6 +2289,8 @@ class AnalysisTab(InspectorTab):
         self._stack.addWidget(self._sequence_pane)
         outer.addWidget(self._stack)
         self._sync_mode_pane_size_policies()
+        page.addWidget(scrollable(content, self))
+        guard_wheel(content)
 
     def _on_mode_changed(self, idx: int) -> None:
         self._stack.setCurrentIndex(idx)

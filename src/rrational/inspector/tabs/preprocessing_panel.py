@@ -46,6 +46,7 @@ from rrational.inspector.history import (
     DetectArtifacts,
     SaveRRationalExport,
 )
+from rrational.inspector.scroll_area import scrollable
 
 if TYPE_CHECKING:
     from rrational.inspector.annotations import Annotation
@@ -87,9 +88,9 @@ class PreprocessingPanel(QWidget):
 
         from qtpy.QtWidgets import QGroupBox
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 12, 12, 12)
-        layout.setSpacing(12)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 12, 0, 0)
+        outer.setSpacing(8)
 
         # Workflow stepper at the very top so users see the linear
         # 4-step path (Load → Detect → Review → Save) before anything else.
@@ -97,12 +98,23 @@ class PreprocessingPanel(QWidget):
 
         self._stepper = WorkflowStepper(self)
         self._stepper.step_clicked.connect(self._on_workflow_step_clicked)
-        layout.addWidget(self._stepper)
+        stepper_row = QHBoxLayout()
+        stepper_row.setContentsMargins(12, 0, 12, 0)
+        stepper_row.addWidget(self._stepper)
+        outer.addLayout(stepper_row)
+
+        # Everything below scrolls; the stepper stays in sight.
+        content = QWidget(self)
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(12, 0, 12, 12)
+        layout.setSpacing(12)
+        self._scroll = scrollable(content, self)
+        outer.addWidget(self._scroll, 1)
 
         # --- Group 1: Artifact detection ------------------------------------
         detect_box = QGroupBox("Artifact detection")
         detect_layout = QVBoxLayout(detect_box)
-        detect_layout.setContentsMargins(12, 18, 12, 12)
+        detect_layout.setContentsMargins(0, 4, 0, 0)
         detect_layout.setSpacing(8)
 
         self._detect_btn = QPushButton("Detect artifacts")
@@ -177,7 +189,7 @@ class PreprocessingPanel(QWidget):
         # --- Group 2: Exclusion zones ---------------------------------------
         excl_box = QGroupBox("Exclusion zones")
         excl_layout = QVBoxLayout(excl_box)
-        excl_layout.setContentsMargins(12, 18, 12, 12)
+        excl_layout.setContentsMargins(0, 4, 0, 0)
         excl_layout.setSpacing(8)
 
         self._toggle_exclusion_mode = QCheckBox("Exclusion mode (drag-select)")
@@ -198,9 +210,10 @@ class PreprocessingPanel(QWidget):
         # it needed to be. A modest table minimum keeps the columns readable
         # while letting the dock — and the window — shrink.
         hdr = self._zones_table.horizontalHeader()
-        hdr.setSectionResizeMode(QHeaderView.Stretch)
-        hdr.setSectionResizeMode(3, QHeaderView.ResizeToContents)  # delete-btn col
-        self._zones_table.setMinimumWidth(220)
+        hdr.setSectionResizeMode(QHeaderView.ResizeToContents)  # start / end time
+        hdr.setSectionResizeMode(2, QHeaderView.Stretch)  # reason
+        hdr.setSectionResizeMode(3, QHeaderView.Fixed)  # Edit / X buttons
+        self._zones_table.setMinimumWidth(180)
         self._zones_table.setMaximumHeight(140)
         excl_layout.addWidget(self._zones_table)
         layout.addWidget(excl_box)
@@ -212,7 +225,7 @@ class PreprocessingPanel(QWidget):
         # --- Group 3: Section editing ---------------------------------------
         section_box = QGroupBox("Section editing")
         section_layout = QVBoxLayout(section_box)
-        section_layout.setContentsMargins(12, 18, 12, 12)
+        section_layout.setContentsMargins(0, 4, 0, 0)
         section_layout.setSpacing(8)
         self._toggle_section_edit = QCheckBox("Section edit mode")
         self._toggle_section_edit.setChecked(False)
@@ -225,9 +238,9 @@ class PreprocessingPanel(QWidget):
         layout.addWidget(section_box)
 
         # --- Group 4: Export + Annotations ----------------------------------
-        export_box = QGroupBox("Export & annotations")
+        export_box = QGroupBox("Export && annotations")
         export_layout = QVBoxLayout(export_box)
-        export_layout.setContentsMargins(12, 18, 12, 12)
+        export_layout.setContentsMargins(0, 4, 0, 0)
         export_layout.setSpacing(8)
 
         self._export_btn = QPushButton("Save as .rrational v2…")
@@ -630,9 +643,16 @@ class PreprocessingPanel(QWidget):
             del_btn = QPushButton("X")
             del_btn.setToolTip("Delete this zone")
             del_btn.clicked.connect(lambda _c, idx=i: self._on_delete_zone(idx))
+            for button in (edit_btn, del_btn):
+                button.setProperty("compact", True)
+                button.ensurePolished()
             row_layout.addWidget(edit_btn)
             row_layout.addWidget(del_btn)
             self._zones_table.setCellWidget(row, 3, actions)
+            # ResizeToContents measures items, not cell widgets. The 14 px are the
+            # cell padding from the theme plus a small margin.
+            width = edit_btn.sizeHint().width() + del_btn.sizeHint().width()
+            self._zones_table.setColumnWidth(3, width + row_layout.spacing() + 14)
 
     def _on_edit_reason(self, index: int) -> None:
         plot = self._main_window._browse_tab._plot
