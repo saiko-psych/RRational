@@ -259,3 +259,22 @@ def test_failed_detection_is_not_a_clean_recording(main_window, monkeypatch):
     assert "simulated failure" in panel._summary.text()
     assert panel.process_single(ds, save_export=False).grade == "?"
     assert load_artifact_corrections("FAILS", section_key="_full") is None
+
+
+def test_only_short_segments_get_no_grade(main_window):
+    """Nothing was checked, so "A" (0 % artifacts) would be wrong."""
+    ds = _synthetic_dataset("SHORT.csv")
+    ds.data.t = ds.data.t[:18].copy()
+    ds.data.v = ds.data.v[:18].copy()
+    ds.data.t[9:] += 60
+    main_window.add_dataset(ds)
+    main_window.set_active_dataset(0)
+    panel = main_window._browse_tab._preprocessing_panel
+    assert panel.process_single(ds, save_export=False).grade == "?"
+    # A saved mark makes the panel restore the state, still without a grade
+    from rrational.inspector.artifact_store import save_marks
+
+    save_marks(ds, None, added=[3])
+    panel._try_restore_artifacts(ds.data)
+    assert panel._last_result.grade == "unknown"
+    assert "18 beat(s) not checked" in panel._last_result.recommendation

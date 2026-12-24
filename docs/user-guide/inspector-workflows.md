@@ -82,7 +82,9 @@ A specific recording needs careful, beat-by-beat inspection.
 1. Load the recording in the **Participant** tab.
 2. On the right, the **Preprocessing** panel runs the Lipponen 2019
    detector when you click **Detect**. Orange X markers are flagged
-   beats.
+   beats. Each part between two recording gaps (longer than 15 s) is
+   checked on its own; parts with fewer than 10 beats are not checked,
+   and the panel says how many beats that concerns.
 3. Press `H` to bring up the HUD readout — hover the cursor over a
    flagged beat to read off its `t / RR / HR` instantly.
 4. Switch the panel to **Manual mark mode** to click individual beats

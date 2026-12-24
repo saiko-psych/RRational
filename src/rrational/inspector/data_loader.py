@@ -429,6 +429,34 @@ def load_inspector_data(filepath: Path) -> InspectorData:
 # ----------------------------------------------------------------------
 # Raw RR formats (Polar / Empatica / Kubios / Elite HRV / plain text)
 # ----------------------------------------------------------------------
+def beat_times(intervals, anchor: float = 0.0) -> np.ndarray:
+    """Time of each beat in seconds, see ``load_raw_rr`` for the sources.
+
+    ``anchor`` is the start time for recordings without a device clock.
+    """
+    if any(iv.timestamp is not None for iv in intervals):
+        # Use real wall-clock timestamps where available; fill any
+        # straggler with the previous timestamp + rr_ms.
+        ts: list[float] = []
+        last: float | None = None
+        for iv in intervals:
+            if iv.timestamp is not None:
+                last = iv.timestamp.timestamp()
+            elif last is not None:
+                last = last + iv.rr_ms / 1000.0
+            else:
+                last = 0.0  # no timestamp yet
+            ts.append(last)
+        return np.array(ts, dtype=np.float64)
+    if intervals and intervals[0].elapsed_ms is not None:
+        offsets = np.array([iv.elapsed_ms or 0 for iv in intervals], dtype=np.float64)
+        return anchor + offsets / 1000.0
+    # Cumulative sum of RR (each beat occurs ``rr_ms`` after the previous
+    # one). Offset by zero so t[0] == anchor.
+    rr_ms = np.array([iv.rr_ms for iv in intervals], dtype=np.float64)
+    return anchor + np.concatenate([[0.0], np.cumsum(rr_ms[:-1])]) / 1000.0
+
+
 def load_raw_rr(filepath: Path) -> InspectorData:
     """Load a raw RR file into ``InspectorData`` (one synthetic section).
 
@@ -460,45 +488,11 @@ def load_raw_rr(filepath: Path) -> InspectorData:
             t=np.array([], dtype=np.float64), v=np.array([], dtype=np.float64)
         )
 
-    # Build timestamps. If any beat carries a real ``timestamp``, we
-    # use that throughout (and trust the source); otherwise fall back to
-    # file mtime + elapsed_ms (or cumulative RR if elapsed missing).
-    has_real_timestamps = any(iv.timestamp is not None for iv in intervals)
-
     rr_ms = np.array([iv.rr_ms for iv in intervals], dtype=np.float64)
-
-    if has_real_timestamps:
-        # Use real wall-clock timestamps where available; fill any
-        # straggler with the previous timestamp + rr_ms.
-        ts: list[float] = []
-        last: float | None = None
-        for iv in intervals:
-            if iv.timestamp is not None:
-                last = iv.timestamp.timestamp()
-            elif last is not None:
-                last = last + iv.rr_ms / 1000.0
-            else:
-                # Shouldn't happen if has_real_timestamps was True, but
-                # be defensive.
-                last = 0.0
-            ts.append(last)
-        t = np.array(ts, dtype=np.float64)
-    else:
-        # Anchor at file mtime so the X-axis shows a plausible date —
-        # users don't usually care about absolute time when there's no
-        # device clock, but a DateAxis-friendly start beats "1970".
-        anchor = filepath.stat().st_mtime
-        if intervals[0].elapsed_ms is not None:
-            # Use the provided elapsed_ms offsets
-            offsets = np.array(
-                [iv.elapsed_ms or 0 for iv in intervals], dtype=np.float64
-            )
-            t = anchor + offsets / 1000.0
-        else:
-            # Cumulative sum of RR (each beat occurs ``rr_ms`` after the
-            # previous one). Offset by zero so t[0] == anchor.
-            cum = np.concatenate([[0.0], np.cumsum(rr_ms[:-1])])
-            t = anchor + cum / 1000.0
+    # Anchor at file mtime so the X-axis shows a plausible date — users don't
+    # usually care about absolute time when there's no device clock, but a
+    # DateAxis-friendly start beats "1970".
+    t = beat_times(intervals, anchor=filepath.stat().st_mtime)
 
     section = SectionMeta(
         name="recording",

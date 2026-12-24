@@ -202,3 +202,23 @@ def test_exclusion_zones_are_applied(tmp_path):
     assert [s.nn_count for s in section.analysis_segments] == [100, 0, 250]
     z = section.exclusion_zones[0]
     assert (z.start_beat_idx, z.end_beat_idx, z.reason) == (100, 149, "motion")
+
+
+def test_unchecked_section_has_no_grade():
+    """A section too short for detection is not graded as free of artifacts."""
+    v = 800 + 20 * np.random.default_rng(0).standard_normal(109)
+    t = 1_700_000_000 + 0.8 * np.arange(109)
+    t[100:] += 60
+    data = InspectorData(
+        t=t,
+        v=v,
+        sections=[
+            SectionMeta("long", float(t[0]), float(t[99]), 100),
+            SectionMeta("short", float(t[100]), float(t[-1]), 9),
+        ],
+    )
+    export = build_v2_export(
+        data, participant_id="P", preprocessing=detect_artifacts(v, t)
+    )
+    assert export.sections["long"].quality.grade != "unknown"
+    assert export.sections["short"].quality.grade == "unknown"

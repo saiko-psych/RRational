@@ -436,6 +436,8 @@ class PreprocessingPanel(QWidget):
         from rrational.inspector.preprocessing import (
             PreprocessingResult,
             _grade_for_rate,
+            unchecked_beats,
+            unchecked_note,
         )
 
         active_idx = self._main_window._active_idx
@@ -479,9 +481,15 @@ class PreprocessingPanel(QWidget):
         # data.v carries NaN gap-markers between sections, so len(data.v)
         # inflates the denominator and reports an artificially low artifact
         # rate (and a falsely optimistic quality grade) on gapped recordings.
-        n_finite = int(_np.isfinite(data.v).sum())
-        rate = (len(indices_arr) / n_finite) if n_finite > 0 else 0.0
+        # Beats that detection leaves out do not count either.
+        n_checked = int(_np.isfinite(data.v).sum()) - len(
+            unchecked_beats(data.v, data.t)
+        )
+        rate = (len(indices_arr) / n_checked) if n_checked > 0 else 0.0
         grade, msg = _grade_for_rate(rate)
+        if n_checked <= 0:
+            grade, msg = "unknown", "Too short for artifact detection."
+        msg += unchecked_note(data.v, data.t)
         by_type = dict(entry.get("indices_by_type") or {})
         restored = PreprocessingResult(
             indices=indices_arr,
@@ -808,7 +816,8 @@ class PreprocessingPanel(QWidget):
             )
 
         rate = float(result.rate)
-        letter = _grade_letter_for_rate(rate)
+        # Nothing checked (only short segments) is not a clean recording
+        letter = "?" if result.grade == "unknown" else _grade_letter_for_rate(rate)
 
         # Persist the artifact correction so a subsequent single-dataset
         # open auto-restores the same state via _try_restore_artifacts.

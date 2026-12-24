@@ -260,10 +260,15 @@ def _build_section_export(
     usable_s = duration_s - _covered_seconds(
         [(z.start_timestamp, z.end_timestamp) for z in zone_exports], start_iso, end_iso
     )
+    # Detection leaves out short pieces between two gaps
+    from rrational.inspector.preprocessing import unchecked_beats
+
+    unchecked = np.isin(np.arange(start_idx, end_idx), unchecked_beats(data.v, data.t))
+    detected_here = preprocessing is not None and bool((~unchecked & ~excluded).any())
     quality = QualityV2(
         # Without any detection the artifact rate is unknown, not zero
         grade=get_quality_grade(artifact_rate)
-        if preprocessing is not None or manual_added
+        if detected_here or manual_added
         else "unknown",
         recommendation=get_quigley_recommendation(artifact_rate, usable_beats),
         usable_beats=usable_beats,
