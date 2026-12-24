@@ -851,11 +851,7 @@ def save_section_results(
     """
     from datetime import datetime
 
-    from rrational.gui.persistence import (
-        drop_removed_marks,
-        save_artifact_corrections,
-        save_nn_intervals,
-    )
+    from rrational.gui.persistence import save_artifact_corrections, save_nn_intervals
 
     exclusions = exclusions or set()
     sections_results = artifact_data["sections_results"]
@@ -966,7 +962,7 @@ def save_section_results(
                     sec_original,
                     sec_corrected,
                 ),
-                "corrected_at": saved_at,
+                "corrected_at": sec_result.get("corrected_at") or saved_at,
                 "original_beat_count": len(sec_corrected),
                 "scope_offset": offset,
                 "artifacts_removed": len(sec_artifact_set),
@@ -982,49 +978,72 @@ def save_section_results(
                 data_dir=data_dir,
                 project_path=project_path,
             )
-    drop_removed_marks(participant_id, manual_artifacts, data_dir, project_path)
     return len(sections_results)
 
 
 def renew_outdated_sections(
-    participant_id,
-    section_beats,
-    timestamps,
-    rr_values,
-    manual_artifacts,
-    exclusions,
-    data_dir,
-    project_path,
+    participant_id, manual_artifacts, exclusions, data_dir, project_path
 ) -> None:
-    """Save sections again whose marks were changed in the inspector.
+    """Bring the other saved sections in line with the marks on screen.
 
-    Saving a new detection only renews its own sections. The export would list
-    the marks of the others, but not correct these beats.
+    Saving a detection only writes its own sections. Marks and exclusions that
+    the user changed in another section, here or in the inspector, would get
+    lost, or come back when the participant is opened again.
     """
-    from rrational.gui.persistence import load_artifact_corrections, load_nn_intervals
+    from rrational.gui.persistence import (
+        drop_removed_marks,
+        load_artifact_corrections,
+        load_nn_intervals,
+        load_section_validations,
+    )
 
-    saved = load_artifact_corrections(participant_id, data_dir, project_path)
+    location = {"data_dir": data_dir, "project_path": project_path}
+    saved = load_artifact_corrections(participant_id, **location) or {}
+    if not saved.get("sections"):
+        return
+    exclusions = set(exclusions or ())
+
+    def is_outdated(record):
+        if record.get("marks_changed"):
+            return True
+        scope = record.get("scope") or {}
+        if scope.get("length") is None:
+            return False  # positions unknown (files up to v0.9.3)
+        start = scope.get("offset", 0)
+        beats = range(start, start + scope["length"])
+
+        def inside(marks):
+            return {i for m in marks or () if (i := m.get("original_idx")) in beats}
+
+        return inside(record.get("manual_artifacts")) != inside(manual_artifacts) or {
+            i for i in record.get("excluded_artifact_indices") or () if i in beats
+        } != {i for i in exclusions if i in beats}
+
     records = {
         name: record
-        for name, record in ((saved or {}).get("sections") or {}).items()
-        if record.get("marks_changed") and name != "_full"
+        for name, record in saved["sections"].items()
+        if name != "_full" and is_outdated(record)
     }
-    if not records:
-        return
-    nn = load_nn_intervals(participant_id, data_dir=data_dir, project_path=project_path)
-    records, _ = records_matching_recording(
-        records, (nn or {}).get("sections") or {}, section_beats, timestamps
-    )
-    outdated = restore_detection(records, section_beats, timestamps, rr_values)
-    if outdated:
-        save_section_results(
-            participant_id,
-            outdated,
-            manual_artifacts,
-            exclusions,
-            data_dir,
-            project_path,
+    recording = st.session_state.get(f"full_rr_data_{participant_id}") or {}
+    if records and recording:
+        timestamps = recording["timestamps"]
+        section_beats = section_beat_ranges(
+            load_section_validations(participant_id, **location), timestamps
         )
+        nn = (load_nn_intervals(participant_id, **location) or {}).get("sections") or {}
+        records, _ = records_matching_recording(records, nn, section_beats, timestamps)
+        outdated = restore_detection(
+            records, section_beats, timestamps, recording["rr_values"]
+        )
+        if outdated and outdated["sections_results"]:
+            # The detection is as old as before. A newer one on a wider scope
+            # must still win.
+            for name, result in outdated["sections_results"].items():
+                result["corrected_at"] = (nn.get(name) or {}).get("corrected_at")
+            save_section_results(
+                participant_id, outdated, manual_artifacts, exclusions, **location
+            )
+    drop_removed_marks(participant_id, manual_artifacts, **location)
 
 
 @st.cache_data(show_spinner=False, ttl=300)
@@ -3018,10 +3037,7 @@ def render_rr_plot_fragment(participant_id: str):
             ):
                 # Import datetime at the top of the save block for all paths
                 from datetime import datetime
-                from rrational.gui.persistence import (
-                    drop_removed_marks,
-                    save_nn_intervals,
-                )
+                from rrational.gui.persistence import save_nn_intervals
 
                 if newer_inspector_marks(
                     participant_id, data_dir_save, project_path_save
@@ -3036,6 +3052,13 @@ def render_rr_plot_fragment(participant_id: str):
                     sections_saved = save_section_results(
                         participant_id,
                         artifact_data_save,
+                        manual_artifacts_save,
+                        artifact_exclusions_save,
+                        data_dir_save,
+                        project_path_save,
+                    )
+                    renew_outdated_sections(
+                        participant_id,
                         manual_artifacts_save,
                         artifact_exclusions_save,
                         data_dir_save,
@@ -3080,9 +3103,10 @@ def render_rr_plot_fragment(participant_id: str):
                         indices_by_type=indices_by_type_save,
                         segment_boundaries=artifact_data_save.get("segment_boundaries"),
                     )
-                    drop_removed_marks(
+                    renew_outdated_sections(
                         participant_id,
                         manual_artifacts_save,
+                        artifact_exclusions_save,
                         data_dir_save,
                         project_path_save,
                     )
@@ -3714,7 +3738,6 @@ def render_rr_plot_fragment(participant_id: str):
             from rrational.gui.persistence import (
                 load_section_validations,
                 get_processed_dir,
-                drop_removed_marks,
                 save_artifact_corrections,
                 save_nn_intervals,
             )
@@ -3808,12 +3831,6 @@ def render_rr_plot_fragment(participant_id: str):
                             segment_boundaries=artifact_data_export.get(
                                 "segment_boundaries"
                             ),
-                        )
-                        drop_removed_marks(
-                            participant_id,
-                            manual_artifacts_export,
-                            data_dir,
-                            project_path,
                         )
 
                         # Save NN intervals if corrected_rr is available
@@ -3958,9 +3975,6 @@ def render_rr_plot_fragment(participant_id: str):
                     )
                     renew_outdated_sections(
                         participant_id,
-                        section_beats,
-                        full_timestamps,
-                        full_rr.get("rr_values", []),
                         manual_artifacts_export,
                         artifact_exclusions_export,
                         data_dir,
@@ -7016,6 +7030,20 @@ def render_rr_plot_fragment(participant_id: str):
     # Store current zoom range in session state for potential restoration
     zoom_key = f"plot_zoom_{participant_id}"
 
+    # The plot reports the last click again in every rerun, and two clicks on one
+    # beat look the same. An empty trace in front, after every other mark, changes
+    # the curve number, so that a new click can be told from an old one.
+    mark_clicks_key = f"mark_clicks_{participant_id}"
+    if st.session_state.get(mark_clicks_key, 0) % 2:
+        # With a time, as the first trace decides that x is a time axis
+        fig.add_scatter(
+            x=plot_data["timestamps"][:1],
+            y=[None],
+            showlegend=False,
+            hoverinfo="skip",
+        )
+        fig.data = (fig.data[-1], *fig.data[:-1])
+
     # Use a stable key to help preserve component state
     selected_points = plotly_events(
         fig,
@@ -7049,6 +7077,11 @@ def render_rr_plot_fragment(participant_id: str):
     # Handle click immediately
     # Track the last processed click to avoid reprocessing on rerun
     last_click_key = f"last_click_{participant_id}"
+
+    seen_click_key = f"seen_click_{participant_id}"
+    is_repeated_click = st.session_state.get(seen_click_key) == selected_points
+    if selected_points:  # empty for a moment when the plot is built again
+        st.session_state[seen_click_key] = selected_points
 
     if selected_points and len(selected_points) > 0:
         clicked_point = selected_points[0]
@@ -7096,16 +7129,8 @@ def render_rr_plot_fragment(participant_id: str):
 
             # Handle Signal Inspection mode - manual artifact marking
             if current_mode == "Signal Inspection":
-                # Use a "just processed" key to prevent reprocessing the same click after rerun
-                # This is simpler and more reliable than including artifact count in signature
-                just_processed_key = f"artifact_just_processed_{participant_id}"
-
-                # Check if this click was just processed (post-rerun)
-                just_processed = st.session_state.get(just_processed_key)
-                if just_processed == clicked_time_str:
-                    # This is a post-rerun duplicate - clear the flag and skip
-                    st.session_state[just_processed_key] = None
-                    return
+                if is_repeated_click:
+                    return  # a rerun, or the mark would be toggled again
 
                 # Find nearest beat index to clicked timestamp
                 timestamps = plot_data["timestamps"]
@@ -7132,6 +7157,9 @@ def render_rr_plot_fragment(participant_id: str):
                     )
                     return
 
+                st.session_state[mark_clicks_key] = (
+                    st.session_state.get(mark_clicks_key, 0) + 1
+                )
                 # Store this click as processed BEFORE modifying state
                 st.session_state[last_click_key] = clicked_time_str
 
@@ -7214,8 +7242,6 @@ def render_rr_plot_fragment(participant_id: str):
                     )
                     st.session_state[manual_artifact_key] = manual_artifacts
 
-                # Mark this click as just processed to prevent reprocessing after rerun
-                st.session_state[just_processed_key] = clicked_time_str
                 # Flag to skip heavy detection on rerun (we're just updating markers)
                 st.session_state[f"artifact_marker_only_{participant_id}"] = True
                 st.rerun()  # Full rerun to update Signal Inspection section

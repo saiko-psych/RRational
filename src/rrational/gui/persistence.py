@@ -1159,11 +1159,11 @@ def drop_removed_marks(
     data_dir: str | None = None,
     project_path: Path | None = None,
 ) -> None:
-    """Remove marks that the user deleted from the records of other sections.
+    """Remove deleted marks that are kept in the record of another section.
 
-    Marks outside all sections are kept in any record. Saving another section
-    would leave them there, and they would come back. A record's marks inside
-    its own section stay: its NN intervals were corrected with them.
+    Marks outside all sections are kept in any record. A record's marks inside
+    its own section stay: its NN intervals were corrected with them, so both
+    must be renewed together.
     """
     folder = get_processed_dir(data_dir=data_dir, project_path=project_path)
     artifact_file = folder / f"{participant_id}_artifacts.yml"
