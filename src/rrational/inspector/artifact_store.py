@@ -41,7 +41,7 @@ def _app_folder(ds, project_path) -> Path | None:
     pid = Path(ds.name).stem
     if folder.name == "processed" or (folder / f"{pid}_artifacts.yml").exists():
         return folder
-    if project_path and Path(project_path).resolve() in folder.resolve().parents:
+    if project_path and folder.resolve().is_relative_to(Path(project_path).resolve()):
         return get_processed_dir(project_path=project_path)
     return None
 
