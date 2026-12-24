@@ -6,7 +6,11 @@ from importlib.metadata import version
 
 import pytest
 
-from rrational.gui.persistence import save_nn_intervals, save_section_validations
+from rrational.gui.persistence import (
+    save_artifact_corrections,
+    save_nn_intervals,
+    save_section_validations,
+)
 from rrational.gui.rrational_export import build_rrational_v2
 
 PID = "P01"
@@ -235,3 +239,62 @@ def test_gaps_survive_save_load_roundtrip(project):
     loaded = load_rrational_v2(out)
     assert [g.gap_id for g in loaded.recording_gaps] == ["gap_1"]
     assert [g.gap_id for g in loaded.sections["rest"].gaps] == ["gap_1"]
+
+
+# --- which saved files describe a section ------------------------------------
+
+
+def _save_nn(project, name, value, at, offset=None, flagged=()):
+    rows = [[i * 800, value, i in flagged] for i in range(200)]
+    nn = {"correction_method": "kubios", "corrected_at": at, "intervals": rows}
+    nn["corrections"] = [{"nn_idx": i} for i in flagged]
+    if offset is not None:
+        nn["scope_offset"] = offset
+    save_nn_intervals(PID, name, nn, project_path=project)
+
+
+def _build(project, **kwargs):
+    export, warnings = build_rrational_v2(PID, ["rest"], project_path=project, **kwargs)
+    return export.sections["rest"], warnings
+
+
+def test_newer_full_detection_replaces_an_old_section_file(project):
+    _save_section(project, 20, 120)
+    _save_nn(project, "rest", 700, "2024-01-01T10:00:00")
+    _save_nn(project, "_full", 900, "2024-01-01T09:00:00")
+    assert _build(project)[0].nn_intervals.data[0][1] == 700
+    _save_nn(project, "_full", 900, "2024-01-01T11:00:00")
+    assert _build(project)[0].nn_intervals.data[0][1] == 900
+    # Other scopes are saved next to the section and never replace it
+    _save_nn(project, "measurement", 500, "2024-01-01T12:00:00", offset=0)
+    _save_nn(project, "_full", 900, "2024-01-01T09:00:00")
+    assert _build(project)[0].nn_intervals.data[0][1] == 700
+
+
+def test_artifacts_outside_the_section_are_not_counted(project):
+    _save_section(project, 20, 120)
+    _save_nn(project, "rest", 700, "2024-01-01T10:00:00", offset=20)
+    save_artifact_corrections(
+        PID,
+        [{"original_idx": i} for i in (5, 50, 150)],
+        {30, 160},
+        project_path=project,
+        algorithm_artifacts=[30, 40],
+        algorithm_method="lipponen2019",
+        scope={"type": "section", "name": "rest", "offset": 20, "length": 100},
+        section_key="rest",
+    )
+    section, _ = _build(project)
+    assert section.final_artifacts.indices == [40, 50]
+    assert section.manual_artifacts.added_indices == [50]
+
+
+def test_missing_artifact_record_is_not_reported_as_clean(project):
+    _save_section(project, 20, 120)
+    section, _ = _build(project)
+    assert section.quality.grade == "unknown"
+    _save_nn(project, "rest", 700, "2024-01-01T10:00:00", flagged=range(30))
+    section, warnings = _build(project)
+    assert section.final_artifacts.count == 30
+    assert section.quality.grade == "poor"
+    assert any("record is missing" in w for w in warnings)

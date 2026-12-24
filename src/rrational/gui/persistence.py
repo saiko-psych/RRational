@@ -907,6 +907,7 @@ def save_artifact_corrections(
     section_key: str = "_full",
     segment_beats: int | None = None,
     indices_by_type: dict[str, list[int]] | None = None,
+    segment_boundaries: list[int] | None = None,
 ) -> Path:
     """Save artifact corrections (algorithm-detected, manual markings, and exclusions) to YAML.
 
@@ -934,6 +935,8 @@ def save_artifact_corrections(
         section_key: Section identifier ("_full" for full recording, or section name like "rest_pre")
         segment_beats: Segment size used for segmented methods (optional)
         indices_by_type: Dict mapping artifact type to list of indices (ectopic, missed, extra, longshort)
+        segment_boundaries: Beats after gaps, where the detection started a new segment
+            (optional; needed to correct the beats again in a later session)
 
     Returns:
         Path to the saved file
@@ -1007,6 +1010,8 @@ def save_artifact_corrections(
         section_data["segment_beats"] = segment_beats
     if indices_by_type is not None:
         section_data["indices_by_type"] = indices_by_type
+    if segment_boundaries:
+        section_data["segment_boundaries"] = [int(i) for i in segment_boundaries]
 
     # Handle overlapping sections: newer detection replaces overlapping older ones
     # Rule 1: Saving "_full" clears all section-specific artifacts (full replaces everything)
@@ -1158,6 +1163,22 @@ def list_artifact_sections(
     return ["_full"]
 
 
+def recording_artifact_indices(record: dict) -> tuple[list[int], dict]:
+    """Detected indices (all, by type) of a saved record, in whole-recording beats.
+
+    Files from "all validated sections" up to v0.9.3 hold indices relative to
+    the section; those scopes have no "length".
+    """
+    indices = record.get("algorithm_artifact_indices") or []
+    by_type = record.get("indices_by_type") or {}
+    scope = record.get("scope") or {}
+    if scope.get("type") == "section" and "length" not in scope:
+        offset = scope.get("offset", 0)
+        indices = [i + offset for i in indices]
+        by_type = {k: [i + offset for i in v] for k, v in by_type.items()}
+    return indices, by_type
+
+
 def get_merged_artifacts_for_display(
     participant_id: str,
     data_dir: str | None = None,
@@ -1195,21 +1216,9 @@ def get_merged_artifacts_for_display(
     # v1.3+ format with sections
     if "sections" in data:
         for section_key, section_data in data["sections"].items():
-            algo_indices = section_data.get("algorithm_artifact_indices", [])
+            algo_indices, indices_by_type = recording_artifact_indices(section_data)
             manual = section_data.get("manual_artifacts", [])
             excluded = section_data.get("excluded_artifact_indices", [])
-            indices_by_type = section_data.get("indices_by_type", {})
-
-            # Files from "all validated sections" up to v0.9.3 hold indices
-            # relative to the section; those scopes have no "length".
-            scope = section_data.get("scope") or {}
-            if scope.get("type") == "section" and "length" not in scope:
-                offset = scope.get("offset", 0)
-                algo_indices = [i + offset for i in algo_indices]
-                indices_by_type = {
-                    k: [i + offset for i in v]
-                    for k, v in (indices_by_type or {}).items()
-                }
 
             all_algo.extend(algo_indices)
             # A mark can be stored in several overlapping sections

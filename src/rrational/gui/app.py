@@ -633,6 +633,154 @@ def detection_segment_starts(artifact_data: dict) -> list[int]:
     return starts
 
 
+def section_beat_range(section_data: dict, timestamps) -> tuple[int, int] | None:
+    """Beats of a validated section in the recording as (first, end exclusive).
+
+    Validation files store the event times only. Same rule as the detection on
+    "all validated sections": every beat from the start to the end event.
+    """
+    start = _normalize_ts((section_data.get("start_event") or {}).get("timestamp"))
+    end = _normalize_ts((section_data.get("end_event") or {}).get("timestamp"))
+    if start is None or end is None:
+        return None
+    inside = [
+        i
+        for i, ts in enumerate(timestamps)
+        if (t := _normalize_ts(ts)) is not None and start <= t <= end
+    ]
+    return (inside[0], inside[-1] + 1) if inside else None
+
+
+def section_beat_ranges(validations: dict | None, timestamps) -> dict:
+    """``section_beat_range`` of every valid section in a validation file."""
+    ranges = {
+        name: section_beat_range(data, timestamps)
+        for name, data in ((validations or {}).get("sections") or {}).items()
+        if data.get("is_valid")
+    }
+    return {name: beats for name, beats in ranges.items() if beats}
+
+
+def restore_detection(records: dict, section_beats: dict, timestamps, rr_values):
+    """Rebuild a saved detection as if it had just been run.
+
+    ``records`` are the sections of the artifact file. They hold indices only;
+    the intervals come from the recording. With them, marks edited in a later
+    session reach the NN values, and saving keeps the sections apart.
+    Returns None if no record fits the recording.
+    """
+    from rrational.gui.persistence import recording_artifact_indices
+
+    timestamps, rr_values = list(timestamps), list(rr_values)
+    corrected = list(rr_values)
+    indices, by_type, sections, boundaries = set(), {}, {}, set()
+    first = None
+    for name, record in records.items():
+        scope = record.get("scope") or {}
+        offset, length = scope.get("offset", 0), scope.get("length")
+        if name == "_full":
+            offset, length = 0, len(rr_values)
+        elif length is None:  # files up to v0.9.3
+            offset, end = section_beats.get(name, (0, 0))
+            length = end - offset
+        end = offset + length
+        if length <= 0 or end > len(rr_values):
+            continue
+        first = first or record
+
+        detected, types = recording_artifact_indices(record)
+        detected = [i for i in detected if offset <= i < end]
+        cuts = [i for i in record.get("segment_boundaries") or [] if offset <= i < end]
+        original = rr_values[offset:end]
+        section_corrected = nn_from_final_artifacts(
+            original,
+            original,
+            [i - offset for i in detected],
+            [i - offset for i in cuts],
+        )
+        corrected[offset:end] = section_corrected
+        indices.update(detected)
+        boundaries.update(cuts)
+        for kind, found in types.items():
+            by_type.setdefault(kind, set()).update(
+                i for i in found if offset <= i < end
+            )
+        sections[name] = {
+            "offset": offset,
+            "beat_count": length,
+            "artifact_indices": [i - offset for i in detected],
+            "indices_by_type": {
+                k: [i - offset for i in v if offset <= i < end]
+                for k, v in types.items()
+            },
+            "segment_boundaries": [i - offset for i in cuts],
+            "corrected_rr": section_corrected,
+            "corrected_timestamps": timestamps[offset:end],
+            "original_rr": original,
+            "saved_method": record.get("algorithm_method"),
+            "saved_threshold": record.get("algorithm_threshold"),
+        }
+    if not sections:
+        return None
+
+    full = "_full" in sections
+    return {
+        "artifact_indices": sorted(indices),
+        "indices_by_type": {k: sorted(v) for k, v in by_type.items()},
+        "by_type": {k: len(v) for k, v in by_type.items()},
+        "method": first.get("algorithm_method"),
+        "threshold": first.get("algorithm_threshold"),
+        "segment_beats": first.get("segment_beats"),
+        "scope": {"type": "full"}
+        if full
+        else {"type": "all_validated", "sections": list(sections)},
+        "section_key": "_full" if full else "_all_validated",
+        "sections_results": None if full else sections,
+        "segment_boundaries": sorted(boundaries),
+        # The saved indices are final, do not filter them for gaps again
+        "independent_segment_analysis": True,
+        "corrected_rr": corrected,
+        "corrected_timestamps": timestamps,
+        "original_rr": rr_values,
+        "restored_from_save": True,
+    }
+
+
+def saved_state_is_current(
+    participant_id,
+    artifact_data,
+    manual_artifacts,
+    exclusions,
+    data_dir,
+    project_path,
+) -> bool:
+    """True if a restored detection has no edits and its NN files exist.
+
+    Then an export has nothing to save, and files from older versions stay as
+    they were analysed.
+    """
+    from rrational.gui.persistence import (
+        get_merged_artifacts_for_display,
+        load_nn_intervals,
+    )
+
+    if not artifact_data.get("restored_from_save"):
+        return False
+    if not artifact_data.get("corrected_rr"):
+        return True  # could not be rebuilt, so there is nothing valid to save
+    saved = get_merged_artifacts_for_display(participant_id, data_dir, project_path)
+    if not saved["sections_info"]:
+        return False  # the file was deleted ("Reset All")
+    marks = {m.get("original_idx") for m in manual_artifacts or ()}
+    if marks != {m.get("original_idx") for m in saved["manual_artifacts"]}:
+        return False
+    if set(exclusions or ()) != set(saved["excluded_artifact_indices"]):
+        return False
+    nn = load_nn_intervals(participant_id, data_dir=data_dir, project_path=project_path)
+    names = artifact_data.get("sections_results") or {"_full"}
+    return set(names) <= set((nn or {}).get("sections") or {})
+
+
 def save_section_results(
     participant_id, artifact_data, manual_artifacts, exclusions, data_dir, project_path
 ) -> int:
@@ -651,6 +799,8 @@ def save_section_results(
         sec_original = sec_result.get("original_rr")
         sec_corrected = sec_result.get("corrected_rr", [])
         length = len(sec_corrected)
+        # Restored sections can come from detections with different methods
+        method = sec_result.get("saved_method", artifact_data.get("method"))
         # Indices are stored relative to the whole recording, like for a
         # detection on a single section.
         sec_algorithm = [i + offset for i in sec_result.get("artifact_indices", [])]
@@ -678,8 +828,10 @@ def save_section_results(
             data_dir=data_dir,
             project_path=project_path,
             algorithm_artifacts=sec_algorithm,
-            algorithm_method=artifact_data.get("method"),
-            algorithm_threshold=artifact_data.get("threshold"),
+            algorithm_method=method,
+            algorithm_threshold=sec_result.get(
+                "saved_threshold", artifact_data.get("threshold")
+            ),
             scope={
                 "type": "section",
                 "name": sec_name,
@@ -692,6 +844,9 @@ def save_section_results(
                 k: [i + offset for i in v]
                 for k, v in (sec_result.get("indices_by_type") or {}).items()
             },
+            segment_boundaries=[
+                i + offset for i in sec_result.get("segment_boundaries") or []
+            ],
         )
 
         # Save NN intervals for this section
@@ -729,7 +884,7 @@ def save_section_results(
 
             nn_data = {
                 "correction_method": nn_correction_method(
-                    artifact_data.get("method"),
+                    method,
                     sec_original,
                     sec_corrected,
                 ),
@@ -2795,6 +2950,7 @@ def render_rr_plot_fragment(participant_id: str):
                         section_key=section_key_save,
                         segment_beats=segment_beats_save,
                         indices_by_type=indices_by_type_save,
+                        segment_boundaries=artifact_data_save.get("segment_boundaries"),
                     )
 
                     # Also save corrected NN intervals if available
@@ -3172,13 +3328,14 @@ def render_rr_plot_fragment(participant_id: str):
 
                     sections_saved = 0
                     sections_skipped = []
+                    ranges_apply = section_beat_ranges(vals_apply, original_timestamps)
 
-                    for sec_name, sec_data in valid_sections_apply:
+                    for sec_name, _ in valid_sections_apply:
                         # Get section boundaries (beat indices)
-                        sec_start_beat = sec_data.get("start_event", {}).get(
-                            "beat_idx", 0
-                        )
-                        sec_end_beat = sec_data.get("end_event", {}).get("beat_idx", 0)
+                        if sec_name not in ranges_apply:
+                            sections_skipped.append(f"{sec_name} (no beats)")
+                            continue
+                        sec_start_beat, sec_end_beat = ranges_apply[sec_name]
 
                         # Check if section is within scope
                         if (
@@ -3251,6 +3408,7 @@ def render_rr_plot_fragment(participant_id: str):
                             ),
                             "corrected_at": datetime.now().isoformat(),
                             "source_scope": scope_name,
+                            "scope_offset": sec_start_beat,
                             "original_beat_count": len(sec_corrected),
                             "artifacts_removed": len(sec_artifacts_local),
                             "intervals_corrected": len(corrections),
@@ -3470,7 +3628,16 @@ def render_rr_plot_fragment(participant_id: str):
                         f"artifact_exclusions_{participant_id}", set()
                     )
 
-                    if artifact_data_export.get("sections_results"):
+                    if saved_state_is_current(
+                        participant_id,
+                        artifact_data_export,
+                        manual_artifacts_export,
+                        artifact_exclusions_export,
+                        data_dir,
+                        project_path,
+                    ):
+                        pass  # reopened without edits, keep the files as they are
+                    elif artifact_data_export.get("sections_results"):
                         save_section_results(
                             participant_id,
                             artifact_data_export,
@@ -3504,6 +3671,9 @@ def render_rr_plot_fragment(participant_id: str):
                             section_key=section_key_export,
                             segment_beats=artifact_data_export.get("segment_beats"),
                             indices_by_type=artifact_data_export.get("indices_by_type"),
+                            segment_boundaries=artifact_data_export.get(
+                                "segment_boundaries"
+                            ),
                         )
 
                         # Save NN intervals if corrected_rr is available
@@ -3646,77 +3816,35 @@ def render_rr_plot_fragment(participant_id: str):
                     )
                     nn_sections = nn_data.get("sections", {}) if nn_data else {}
 
-                    missing_nn = [
-                        s
-                        for s in sections_to_export
-                        if s not in nn_sections and s != "_full"
-                    ]
-                    if missing_nn:
-                        st.warning(
-                            f"Sections without NN intervals: {', '.join(missing_nn)}. "
-                            "Run artifact detection on these sections first."
-                        )
+                    # Validation files hold times only, so locate the sections here
+                    full_rr = st.session_state.get(f"full_rr_data_{participant_id}", {})
+                    full_timestamps = full_rr.get("timestamps", [])
+                    section_beats = section_beat_ranges(
+                        load_section_validations(
+                            participant_id, data_dir, project_path
+                        ),
+                        full_timestamps,
+                    )
 
-                    # Extract raw RR data for sections without NN intervals
+                    # Raw RR for sections without NN intervals of their own; only
+                    # used if no wider detection covers them (see its warnings)
                     raw_rr_fallback = {}
-                    if missing_nn:
-                        recording = st.session_state.get(
-                            "recording"
-                        ) or st.session_state.get(f"recording_{participant_id}")
-                        if recording:
-                            # Get section validations for timestamps
-                            validations_export = load_section_validations(
-                                participant_id, data_dir, project_path
+                    for sec_name in sections_to_export:
+                        if sec_name in nn_sections or sec_name not in section_beats:
+                            continue
+                        first, end = section_beats[sec_name]
+                        raw_rr_fallback[sec_name] = [
+                            [
+                                int(
+                                    (ts - full_timestamps[first]).total_seconds() * 1000
+                                ),
+                                round(rr, 1),
+                            ]
+                            for ts, rr in zip(
+                                full_timestamps[first:end],
+                                full_rr["rr_values"][first:end],
                             )
-                            if validations_export and validations_export.get(
-                                "sections"
-                            ):
-                                for sec_name in missing_nn:
-                                    sec_validation = validations_export["sections"].get(
-                                        sec_name, {}
-                                    )
-                                    if sec_validation.get("is_valid"):
-                                        start_beat = sec_validation.get(
-                                            "start_event", {}
-                                        ).get("beat_idx", 0)
-                                        end_beat = sec_validation.get(
-                                            "end_event", {}
-                                        ).get("beat_idx", 0)
-                                        if end_beat > start_beat:
-                                            # Extract raw RR for this section
-                                            rr_list = recording.rr_values[
-                                                start_beat:end_beat
-                                            ]
-                                            ts_list = recording.timestamps[
-                                                start_beat:end_beat
-                                            ]
-                                            if rr_list and ts_list:
-                                                # Calculate timestamps relative to section start
-                                                section_start_ts = (
-                                                    ts_list[0] if ts_list else None
-                                                )
-                                                raw_rr_data = []
-                                                for i, (ts, rr) in enumerate(
-                                                    zip(ts_list, rr_list)
-                                                ):
-                                                    if section_start_ts:
-                                                        ts_ms = int(
-                                                            (
-                                                                ts - section_start_ts
-                                                            ).total_seconds()
-                                                            * 1000
-                                                        )
-                                                    else:
-                                                        ts_ms = i * int(
-                                                            rr
-                                                        )  # Fallback: cumulative RR
-                                                    raw_rr_data.append(
-                                                        [ts_ms, round(rr, 1)]
-                                                    )
-                                                if raw_rr_data:
-                                                    raw_rr_fallback[sec_name] = (
-                                                        raw_rr_data
-                                                    )
+                        ]
 
                     # Build v2.0 export
                     with st.spinner("Building export..."):
@@ -3731,6 +3859,7 @@ def render_rr_plot_fragment(participant_id: str):
                             recording_gaps=st.session_state.get(
                                 f"vns_recording_gaps_{participant_id}"
                             ),
+                            section_beats=section_beats,
                         )
 
                     # Show warnings
@@ -4808,6 +4937,7 @@ def render_rr_plot_fragment(participant_id: str):
         has_saved_artifacts = bool(
             saved_artifact_data.get("artifact_indices")
         ) or saved_artifact_data.get("method") not in (None, "none")
+        has_saved_artifacts |= bool(saved_artifact_data.get("restored_from_save"))
         force_redetect = saved_artifact_data.get("force_redetect", False)
 
         # Fast path for marker-only updates (user clicked to mark/unmark)
@@ -5544,11 +5674,10 @@ def render_rr_plot_fragment(participant_id: str):
             saved_corrected_rr = saved_artifact_data.get("corrected_rr")
             saved_corrected_timestamps = saved_artifact_data.get("corrected_timestamps")
             saved_original_rr = saved_artifact_data.get("original_rr")
-            # restored_from_save flag available in saved_artifact_data if needed
 
             if saved_corrected_rr is not None:
                 corrected_rr_source = "fresh_detection"
-                is_restored = False
+                is_restored = saved_artifact_data.get("restored_from_save", False)
                 # Use saved timestamps/rr if available, otherwise fall back to scoped
                 if saved_corrected_timestamps is None:
                     saved_corrected_timestamps = scoped_timestamps
@@ -7829,29 +7958,14 @@ def main():
                                 merged.get("excluded_artifact_indices", [])
                             )
 
-                            # For algorithm artifacts, merge and track sections
-                            if merged.get("algorithm_artifact_indices"):
-                                sections_info = merged.get("sections_info", {})
-                                # Get method from first section (they might differ)
-                                first_section = (
-                                    list(sections_info.values())[0]
-                                    if sections_info
-                                    else {}
-                                )
-                                loaded_artifact_data = {
-                                    "artifact_indices": merged.get(
-                                        "algorithm_artifact_indices", []
-                                    ),
-                                    "indices_by_type": merged.get(
-                                        "indices_by_type", {}
-                                    ),
-                                    "method": first_section.get("method"),
-                                    "restored_from_save": True,
-                                    "sections_info": sections_info,  # Track per-section info
-                                }
-                                st.session_state[artifacts_key_load] = (
-                                    loaded_artifact_data
-                                )
+                            # Rebuilt with the RR data once the recording is loaded
+                            st.session_state[artifacts_key_load] = {
+                                "artifact_indices": merged.get(
+                                    "algorithm_artifact_indices", []
+                                ),
+                                "restored_from_save": True,
+                                "saved_records": saved["sections"],
+                            }
 
                             # Store info for persistent notification
                             total_algo = len(
@@ -7898,6 +8012,10 @@ def main():
                                     "restored_from_save": True,
                                     "section_key": saved.get("section_key", "_full"),
                                 }
+                                if not saved.get("corrected_rr"):
+                                    loaded_artifact_data["saved_records"] = {
+                                        "_full": {**saved, "scope": None}
+                                    }
                                 # Include scope and corrected_rr if present (v1.2+)
                                 if "scope" in saved:
                                     loaded_artifact_data["scope"] = saved["scope"]
@@ -8322,6 +8440,33 @@ def main():
                             "timestamps": list(timestamps),
                             "rr_values": list(rr_values),
                         }
+
+                        # Complete a detection loaded from file (indices only)
+                        loaded_detection = st.session_state.get(
+                            f"artifacts_{selected_participant}", {}
+                        )
+                        if loaded_detection.get("saved_records"):
+                            from rrational.gui.persistence import (
+                                load_section_validations,
+                            )
+
+                            restored = restore_detection(
+                                loaded_detection["saved_records"],
+                                section_beat_ranges(
+                                    load_section_validations(
+                                        selected_participant,
+                                        st.session_state.get("data_dir"),
+                                        st.session_state.get("current_project"),
+                                    ),
+                                    timestamps,
+                                ),
+                                timestamps,
+                                rr_values,
+                            )
+                            if restored:
+                                st.session_state[
+                                    f"artifacts_{selected_participant}"
+                                ] = restored
 
                         # Register I / R / Left / Right keyboard shortcuts. Defined
                         # outside the @st.fragment so on_click triggers a full app

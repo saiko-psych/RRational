@@ -136,8 +136,8 @@ def test_all_validated_sections_export(app, tmp_path):
         {
             name: {
                 "is_valid": True,
-                "start_event": {"timestamp": ts[a].isoformat(), "beat_idx": a},
-                "end_event": {"timestamp": ts[b].isoformat(), "beat_idx": b},
+                "start_event": {"timestamp": ts[a].isoformat()},
+                "end_event": {"timestamp": ts[b].isoformat()},
             }
             for name, (a, b) in bounds.items()
         },
