@@ -121,7 +121,9 @@ def _build_section_export(
             final_idxs = (
                 {int(i) for i in detected} | {int(i) for i in manual_added}
             ) - {int(i) for i in manual_removed}
-            corrected_slice = correct_beats(data.v, final_idxs)[start_idx:end_idx]
+            corrected_slice = correct_beats(data.v, final_idxs, data.t)[
+                start_idx:end_idx
+            ]
             # was_corrected per beat: True where the corrected value differs
             # from the raw value
             was_corrected_arr = ~np.isclose(rr_slice, corrected_slice, equal_nan=True)

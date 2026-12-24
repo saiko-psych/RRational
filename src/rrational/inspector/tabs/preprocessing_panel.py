@@ -669,7 +669,7 @@ class PreprocessingPanel(QWidget):
         data = self._main_window._data
         if data is None or len(data.v) == 0:
             return
-        result = detect_artifacts(data.v)
+        result = detect_artifacts(data.v, data.t)
         if result.error:
             # Keep the previous state, a failure is not "0 artifacts"
             self._summary.setText(f"<b>{html.escape(result.recommendation)}</b>")
@@ -820,7 +820,7 @@ class PreprocessingPanel(QWidget):
             )
 
         try:
-            result = detect_artifacts(data.v)
+            result = detect_artifacts(data.v, data.t)
             if result.error:
                 raise RuntimeError(result.error)
         except Exception:
@@ -1025,7 +1025,8 @@ class PreprocessingPanel(QWidget):
         final = (
             {int(i) for i in self._last_result.indices} | plot.manual_added_indices()
         ) - plot.manual_removed_indices()
-        return correct_beats(self._main_window._data.v, final)
+        data = self._main_window._data
+        return correct_beats(data.v, final, data.t)
 
     def _on_toggle_use_corrected(self, checked: bool) -> None:
         if self._last_result is None or self._last_result.corrected_v is None:

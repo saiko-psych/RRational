@@ -76,11 +76,31 @@ def _grade_letter_for_rate(rate: float) -> str:
     return _LETTER_GRADE_MAP.get(grade, "?")
 
 
-def correct_beats(v: np.ndarray, indices) -> np.ndarray:
+# A jump in the timestamps longer than this is a recording gap (same default
+# as the gap threshold of the Streamlit app).
+_GAP_S = 15.0
+
+
+def _segment_starts(v: np.ndarray, t: np.ndarray | None) -> list[int]:
+    """Positions among the finite beats where a new segment starts.
+
+    Segments are separated by NaN gap markers and by jumps in the timestamps
+    (also backwards, where overlapping sections follow each other).
+    """
+    beats = np.flatnonzero(np.isfinite(v))
+    if len(beats) < 2:
+        return []
+    is_start = np.diff(beats) > 1
+    if t is not None:
+        is_start |= np.abs(np.diff(np.asarray(t)[beats])) > _GAP_S
+    return (np.flatnonzero(is_start) + 1).tolist()
+
+
+def correct_beats(v: np.ndarray, indices, t: np.ndarray | None = None) -> np.ndarray:
     """Interpolate exactly the beats in ``indices`` (positions in ``v``).
 
-    Same rule as :func:`detect_artifacts`: NaN gap markers stay in place and
-    the finite beats form one series.
+    NaN gap markers stay in place, and nothing is interpolated across a gap.
+    Pass the timestamps ``t`` to recognise gaps without a marker.
     """
     from rrational.cleaning.quality import interpolate_artifacts
 
@@ -88,15 +108,17 @@ def correct_beats(v: np.ndarray, indices) -> np.ndarray:
     position = np.cumsum(finite) - 1
     local = [int(position[i]) for i in indices if 0 <= i < len(v) and finite[i]]
     corrected = v.astype(np.float64).copy()
-    corrected[finite] = interpolate_artifacts(v[finite], local)
+    corrected[finite] = interpolate_artifacts(v[finite], local, _segment_starts(v, t))
     return corrected
 
 
-def detect_artifacts(v: np.ndarray) -> PreprocessingResult:
+def detect_artifacts(v: np.ndarray, t: np.ndarray | None = None) -> PreprocessingResult:
     """Run NK2's Kubios fixpeaks on the RR-ms array ``v``.
 
     NaN samples (inter-section gaps) are passed through unchanged in
-    the corrected output — we never invent data for a missing region.
+    the corrected output — we never invent data for a missing region, and
+    beats next to a gap are not corrected with values from its other side.
+    Pass the timestamps ``t`` to recognise gaps without a NaN marker.
 
     Returns a ``PreprocessingResult`` even on failure: if NeuroKit2
     isn't installed or the array is too short (< 10 beats), the result
@@ -149,10 +171,7 @@ def detect_artifacts(v: np.ndarray) -> PreprocessingResult:
     else:
         full_artifact_indices = np.array([], dtype=np.int64)
 
-    # Rebuild corrected array at full length (NaNs preserved at gaps).
-    corrected_finite = np.array(result["corrected_rr"], dtype=np.float64)
-    corrected_full = v.copy()
-    corrected_full[finite_positions] = corrected_finite
+    corrected_full = correct_beats(v, full_artifact_indices, t)
 
     rate = float(result["artifact_ratio"])
     grade, msg = _grade_for_rate(rate)

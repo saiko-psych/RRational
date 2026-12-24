@@ -285,3 +285,37 @@ def test_export_clicked_in_test_mode_writes_real_file(
     # The CSV has at least one section (empatica generic_rr parser
     # creates a single-section dataset)
     assert len(loaded.sections) >= 1
+
+
+def test_correction_stops_at_gaps():
+    """Beats next to a gap are corrected with values from their own side."""
+    from rrational.inspector.preprocessing import correct_beats
+
+    before, after = [900.0, 900.0, 1500.0], [500.0, 510.0]
+    marker = np.array([*before, np.nan, *after])
+    fixed = correct_beats(marker, [2])
+    assert fixed[2] == 900.0  # was 700, the mean of both sides
+    assert np.isnan(fixed[3])
+
+    # Gap without a marker: only the timestamps show it
+    joined = np.array(before + after)
+    t = np.array([0.0, 0.9, 2.4, 60.0, 60.5])
+    assert correct_beats(joined, [2], t)[2] == 900.0
+    # A normal pause between beats is no gap
+    assert correct_beats(joined, [2], np.arange(5.0))[2] == 700.0
+    # Overlapping sections follow each other with a jump back in time
+    t = np.array([100.0, 100.9, 102.4, 30.0, 30.5])
+    assert correct_beats(joined, [2], t)[2] == 900.0
+
+
+def test_detection_does_not_correct_across_a_gap():
+    from rrational.inspector.preprocessing import detect_artifacts
+
+    rng = np.random.default_rng(3)
+    v = np.concatenate(
+        [900 + 10 * rng.standard_normal(100), [np.nan], 500 + rng.standard_normal(100)]
+    )
+    v[99] = 1600.0
+    result = detect_artifacts(v)
+    assert 99 in result.indices
+    assert result.corrected_v[99] > 850
