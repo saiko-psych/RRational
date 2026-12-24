@@ -14,11 +14,15 @@ For these files
 
 from __future__ import annotations
 
+import hashlib
 from datetime import datetime
 from pathlib import Path
 
 import numpy as np
 import yaml
+
+# Lists of positions in the state file. The recording beats are stored as well.
+_POSITIONS = ("detected", "removed", "marks")
 
 
 def _is_export(ds) -> bool:
@@ -37,7 +41,9 @@ def _app_folder(ds, project_path) -> Path | None:
     pid = Path(ds.name).stem
     if folder.name == "processed" or (folder / f"{pid}_artifacts.yml").exists():
         return folder
-    return get_processed_dir(project_path=project_path) if project_path else None
+    if project_path and Path(project_path).resolve() in folder.resolve().parents:
+        return get_processed_dir(project_path=project_path)
+    return None
 
 
 def _state_file(ds, project_path) -> tuple[Path, str]:
@@ -52,15 +58,32 @@ def _state_file(ds, project_path) -> tuple[Path, str]:
     return folder / name, Path(ds.path).name
 
 
+def _fingerprint(data) -> str:
+    return hashlib.sha1(data.t.tobytes() + data.v.tobytes()).hexdigest()
+
+
 def _load_state(ds, project_path) -> dict:
+    """The inspector's own state, with positions in ``ds.data``.
+
+    If the file was exported again with other data, the beats are looked up by
+    their number in the recording. ``lost`` counts marks that are not found.
+    """
     path, export = _state_file(ds, project_path)
     if not path.exists():
         return {}
     with open(path, "r", encoding="utf-8") as f:
         state = yaml.safe_load(f) or {}
-    # Positions mean other beats if the file was exported again with other data
-    if state.get("export") != export or state.get("length") != len(ds.data.v):
+    if state.get("export") != export:
         return {}
+    if state.get("data") != _fingerprint(ds.data):
+        index = ds.data.beat_index
+        for key in _POSITIONS:
+            beats = [b for b in state.get(f"{key}_beats") or [] if b >= 0]
+            found = np.flatnonzero(np.isin(index, beats)).tolist()
+            if key == "marks":
+                kept = len(set(index[found].tolist()))
+                state["lost"] = len(state.get(key) or []) - kept
+            state[key] = found
     return state
 
 
@@ -171,19 +194,24 @@ def save_marks(
         ds.shared_marks = added - own
         state["marks"] = sorted(own)
         if own:
-            message = (
-                f"{len(own)} mark(s) stay in the inspector. For the Streamlit app, "
-                "run the detection there again, save, and export this file anew"
+            message = f"{len(own)} mark(s) stay in the inspector. " + (
+                "This file is not in the folder of its study"
+                if folder is None
+                else "For the Streamlit app, run the detection there again, save, "
+                "and export this file anew"
             )
 
     path, export = _state_file(ds, project_path)
     state.update(
         export=export,
-        length=len(data.v),
+        data=_fingerprint(data),
         detected=valid(detected),
         method=method,
         saved_at=datetime.now().isoformat(),
     )
+    state.pop("lost", None)
+    for key in _POSITIONS:
+        state[f"{key}_beats"] = data.beat_index[state.get(key) or []].tolist()
     with open(path, "w", encoding="utf-8") as f:
         yaml.safe_dump(state, f, sort_keys=False)
     return message
@@ -192,7 +220,8 @@ def save_marks(
 def load_marks(ds, project_path) -> dict | None:
     """Saved state for ``ds`` with indices as positions in ``ds.data``.
 
-    The marks under ``shared`` are stored in the app's file.
+    The marks under ``shared`` are stored in the app's file. ``lost`` is the
+    number of marks whose beats are not in the file any more.
     """
     from rrational.gui.persistence import load_artifact_corrections
 
@@ -211,6 +240,7 @@ def load_marks(ds, project_path) -> dict | None:
             "excluded_artifact_indices": state.get("removed") or [],
             "manual_artifacts": [{"original_idx": i} for i in sorted(marks)],
             "shared": shared,
+            "lost": state.get("lost", 0),
         }
     if ds.data.beat_index is not None and (ds.data.beat_index >= 0).any():
         return None

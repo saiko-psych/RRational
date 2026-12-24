@@ -1094,8 +1094,18 @@ def update_marks(
             for m in old
             if "plot_idx" not in m or m.get("original_idx") not in beats | remove
         ]
-        new = kept + inside
+        # A mark replaces an exclusion, which returns if the mark is removed
+        restored = {
+            m["original_idx"]
+            for m in old
+            if m not in kept and m["original_idx"] in remove and m.get("was_excluded")
+        }
+        new = kept + [
+            {**m, "was_excluded": True} if m["original_idx"] in excluded else m
+            for m in inside
+        ]
         new_excluded = [i for i in excluded if i not in beats]
+        new_excluded += sorted(restored - set(new_excluded))
         if new != old or new_excluded != excluded:
             record["manual_artifacts"] = new
             record["excluded_artifact_indices"] = new_excluded

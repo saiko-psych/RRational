@@ -981,6 +981,47 @@ def save_section_results(
     return len(sections_results)
 
 
+def renew_outdated_sections(
+    participant_id,
+    section_beats,
+    timestamps,
+    rr_values,
+    manual_artifacts,
+    exclusions,
+    data_dir,
+    project_path,
+) -> None:
+    """Save sections again whose marks were changed in the inspector.
+
+    Saving a new detection only renews its own sections. The export would list
+    the marks of the others, but not correct these beats.
+    """
+    from rrational.gui.persistence import load_artifact_corrections, load_nn_intervals
+
+    saved = load_artifact_corrections(participant_id, data_dir, project_path)
+    records = {
+        name: record
+        for name, record in ((saved or {}).get("sections") or {}).items()
+        if record.get("marks_changed") and name != "_full"
+    }
+    if not records:
+        return
+    nn = load_nn_intervals(participant_id, data_dir=data_dir, project_path=project_path)
+    records, _ = records_matching_recording(
+        records, (nn or {}).get("sections") or {}, section_beats, timestamps
+    )
+    outdated = restore_detection(records, section_beats, timestamps, rr_values)
+    if outdated:
+        save_section_results(
+            participant_id,
+            outdated,
+            manual_artifacts,
+            exclusions,
+            data_dir,
+            project_path,
+        )
+
+
 @st.cache_data(show_spinner=False, ttl=300)
 def cached_artifact_detection(
     rr_values_tuple,
@@ -3906,6 +3947,16 @@ def render_rr_plot_fragment(participant_id: str):
                             participant_id, data_dir, project_path
                         ),
                         full_timestamps,
+                    )
+                    renew_outdated_sections(
+                        participant_id,
+                        section_beats,
+                        full_timestamps,
+                        full_rr.get("rr_values", []),
+                        manual_artifacts_export,
+                        artifact_exclusions_export,
+                        data_dir,
+                        project_path,
                     )
 
                     # Raw RR for sections without NN intervals of their own; only

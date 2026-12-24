@@ -260,7 +260,14 @@ def test_zones_and_beats_survive_a_second_export(tmp_path):
     assert set(load_inspector_data(second).beat_index.tolist()) == {-1}
 
 
-def test_studies_with_the_same_ids_do_not_share_marks(tmp_path):
+@pytest.fixture
+def own_config_dir(tmp_path, monkeypatch):
+    from rrational.gui import persistence
+
+    monkeypatch.setattr(persistence, "CONFIG_DIR", tmp_path / "config")
+
+
+def test_studies_with_the_same_ids_do_not_share_marks(tmp_path, own_config_dir):
     import yaml
 
     from rrational.inspector.artifact_store import load_marks, save_marks
@@ -288,3 +295,46 @@ def test_studies_with_the_same_ids_do_not_share_marks(tmp_path):
         assert not (b.path.parent / "P_artifacts.yml").exists()
     shared = yaml.safe_load((tmp_path / "A/processed/P_artifacts.yml").read_text())
     assert [m["plot_idx"] for m in shared["sections"]["s"]["manual_artifacts"]] == [50]
+
+
+def test_own_marks_follow_their_beats_into_a_new_export(tmp_path, own_config_dir):
+    from rrational.inspector.artifact_store import load_marks, save_marks
+    from rrational.inspector.data_loader import Dataset
+
+    path = tmp_path / "P.rrational"
+    t = 1_700_000_000 + 0.8 * np.arange(400)
+
+    def export(first, last):
+        section = SectionMeta("s", float(t[first]), float(t[last]), last - first + 1)
+        data = InspectorData(t=t, v=800.0 + np.arange(400) % 7, sections=[section])
+        export_inspector_to_rrational(data, path, participant_id="P")
+        return Dataset.from_path(path)
+
+    ds = export(100, 300)
+    save_marks(ds, None, detected=[40], added={0, 50}, removed=[40])
+    # Same length, but 5 beats later: beat 100 is gone, beat 150 at position 45
+    entry = load_marks(export(105, 305), None)
+    assert entry["manual_artifacts"] == [{"original_idx": 45}]
+    assert entry["algorithm_artifact_indices"] == [35]
+    assert entry["excluded_artifact_indices"] == [35]
+    assert entry["lost"] == 1
+
+
+def test_a_file_from_outside_does_not_change_the_open_project(tmp_path, own_config_dir):
+    from rrational.inspector.artifact_store import load_marks, save_marks
+    from rrational.inspector.data_loader import Dataset
+
+    t = 1_700_000_000 + 0.8 * np.arange(400)
+    section = SectionMeta("s", float(t[0]), float(t[-1]), 400)
+    data = InspectorData(t=t, v=800.0 + np.arange(400) % 7, sections=[section])
+    project = tmp_path / "project"
+    for folder in (tmp_path / "downloads", project / "shared"):
+        folder.mkdir(parents=True)
+        path = folder / "P.rrational"
+        export_inspector_to_rrational(data, path, participant_id="P")
+        ds = Dataset.from_path(path)
+        note = save_marks(ds, project, added={50}, removed=[])
+        assert load_marks(ds, project)["manual_artifacts"] == [{"original_idx": 50}]
+        inside = folder.parent == project
+        assert ("not in the folder of its study" in note) != inside
+        assert (project / "data/processed/P_artifacts.yml").exists() == inside

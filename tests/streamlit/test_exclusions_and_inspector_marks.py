@@ -340,3 +340,40 @@ def test_update_marks(tmp_path):
     assert a["marks_changed"] and b["marks_changed"]
     # Outside of everything
     assert persistence.update_marks(folder, "P", [mark(500)], set(), sections) == {500}
+
+
+def test_marks_reach_sections_that_are_not_detected_again(app, tmp_path):
+    _export(app, tmp_path)
+    ds, marked = _inspect(tmp_path / "processed" / f"{PID}.rrational")
+    save_marks(ds, None, added=marked | {500}, removed=[])
+
+    at = _open(tmp_path)
+    _by_key(at.selectbox, "frag_artifact_method_").select("lipponen2019").run(timeout=T)
+    _by_key(at.radio, "frag_artifact_scope_").set_value("custom").run(timeout=T)
+    _by_key(at.button, "confirm_detection_").click().run(timeout=T)
+    assert at.session_state[f"artifacts_{PID}"]["scope"]["type"] == "custom"
+    at.run(timeout=T)  # the detection ended in a rerun with other widgets
+    section = _export(at, tmp_path)
+    assert section.nn_intervals.data[500][2]
+    assert "marks_changed" not in _shared(tmp_path)["late"]
+
+
+def test_a_mark_only_replaces_an_exclusion(tmp_path):
+    persistence.save_artifact_corrections(
+        "P",
+        [],
+        {30, 40},
+        project_path=tmp_path,
+        algorithm_artifacts=[30, 40],
+        scope={"type": "section", "name": "a", "offset": 0, "length": 100},
+        section_key="a",
+    )
+    folder = tmp_path / "data" / "processed"
+    persistence.update_marks(
+        folder, "P", [{"original_idx": 30, "plot_idx": 30}], set(), {}
+    )
+    persistence.update_marks(folder, "P", [], {30}, {})
+    record = persistence.load_artifact_corrections("P", project_path=tmp_path)
+    record = record["sections"]["a"]
+    assert set(record["excluded_artifact_indices"]) == {30, 40}
+    assert record["manual_artifacts"] == []

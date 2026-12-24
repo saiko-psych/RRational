@@ -454,6 +454,12 @@ class PreprocessingPanel(QWidget):
             entry = None
         # Later changes are compared with these marks
         ds.shared_marks = set((entry or {}).get("shared") or ())
+        if lost := (entry or {}).get("lost"):
+            self._main_window.statusBar().showMessage(
+                f"{lost} mark(s) of the previous export are not in this file any "
+                "more. Please set them again",
+                10000,
+            )
         if entry is None:
             return
 
