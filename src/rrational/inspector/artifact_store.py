@@ -176,7 +176,8 @@ def save_marks(
             gone = {int(index[i]) for i in ds.shared_marks - added}
             if new or gone:
                 sections = {}
-                for section in data.sections:
+                # The app knows the sections of the file, not the edited ones.
+                for section in ds.file_sections or data.sections:
                     beats = index[
                         (data.t >= section.t_start)
                         & (data.t <= section.t_end)

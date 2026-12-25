@@ -109,7 +109,10 @@ class QualityTriageDialog(QDialog):
         # Sorting added AFTER cells are populated — Qt's setItem path is
         # several times faster when the table isn't actively re-sorting
         # after every insert.
-        self._table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        header = self._table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.Stretch)
+        # Names often differ only at the end, so they are never cut.
+        header.setSectionResizeMode(0, QHeaderView.ResizeToContents)
 
         for i, r in enumerate(self._results):
             self._populate_row(i, r)

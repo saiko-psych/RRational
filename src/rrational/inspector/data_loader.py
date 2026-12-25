@@ -211,6 +211,14 @@ class InspectorData:
         return pd.DataFrame(rows)
 
 
+def is_event_file(path: Path) -> bool:
+    """Whether this is the event list that belongs to an RR recording."""
+    name = path.name.lower()
+    return path.suffix.lower() != ".rrational" and (
+        "_events" in name or name.endswith("events.csv")
+    )
+
+
 @dataclass
 class Dataset:
     """One loaded .rrational file: its parsed data + the path it came from.
@@ -235,6 +243,12 @@ class Dataset:
     # Marked positions that are stored in the artifact file of the Streamlit app
     # (see artifact_store); only for .rrational files.
     shared_marks: set = field(default_factory=set)
+    # The sections as they are in the file. ``data.sections`` holds the edited
+    # ones, see section_persistence.
+    file_sections: list[SectionMeta] = field(default_factory=list)
+    sections_edited: bool = False
+    # Why saved section edits are not in use, shown in the panel.
+    section_note: str = ""
 
     @classmethod
     def from_path(cls, path: Path) -> "Dataset":
@@ -254,10 +268,7 @@ class Dataset:
         an unreadable plot. Reject companion files early with a hint
         pointing at the RR file.
         """
-        name_lower = path.name.lower()
-        if path.suffix.lower() != ".rrational" and (
-            "_events" in name_lower or name_lower.endswith("events.csv")
-        ):
+        if is_event_file(path):
             raise ValueError(
                 f"'{path.name}' looks like an event-marker companion file "
                 "(timestamps only, no RR column). Open the matching "

@@ -5,9 +5,10 @@ Covers:
 - ``set_section_edit_mode`` propagates ``setMovable(True)`` onto every
   existing :class:`SectionRegion`.
 - Drag-end on a region updates the in-memory :class:`SectionMeta` AND
-  the on-disk ``sections.yml``.
+  the section file of the recording.
 - Right-click context-menu actions (rename / delete / split) mutate
-  both the dataset and the YAML.
+  the dataset and its section file, never the study's ``sections.yml``.
+- Edits are back after the recording is opened again.
 
 Isolation: the autouse fixture redirects every persistence path
 (``gui.persistence.CONFIG_DIR``, the inspector persistence module,
@@ -17,7 +18,7 @@ and the global QSettings store) so nothing leaks to the user's real
 
 from __future__ import annotations
 
-
+import numpy as np
 import pytest
 
 pytest.importorskip("pytestqt")
@@ -100,68 +101,167 @@ def test_set_section_edit_mode_toggles_movability(main_window):
 
 
 # ----------------------------------------------------------------------
-# Drag → persist
+# Edits survive reopening and concern one recording only
 # ----------------------------------------------------------------------
-def test_drag_end_persists_section_meta(main_window):
-    """Simulating ``sigRegionChangeFinished`` updates the in-memory
-    SectionMeta AND writes the new bounds into sections.yml."""
-    from rrational.gui.persistence import load_sections
-
-    plot = main_window._browse_tab._plot
-    plot.set_section_edit_mode(True)
-
-    data = main_window._data
-    target = data.sections[0]  # "rest_pre"
-    original_t_end = target.t_end
-    new_t_end = original_t_end + 5.0  # 5 seconds later
-
-    region = plot._sections_by_label[target.name]
-    # Programmatically move the region's right edge. setRegion fires
-    # sigRegionChangeFinished which the plot forwards to MainWindow.
-    region.setRegion((target.t_start, new_t_end))
-
-    # In-memory SectionMeta updated.
-    refreshed = next(s for s in main_window._data.sections if s.name == target.name)
-    assert refreshed.t_end == pytest.approx(new_t_end, abs=1.5)
-
-    # sections.yml round-trips.
-    on_disk = load_sections()
-    assert target.name in on_disk
-    assert "t_end" in on_disk[target.name]
-    assert on_disk[target.name]["t_end"] == pytest.approx(new_t_end, abs=1.5)
+T0 = 1_700_000_000.0
+STUDY = {
+    "rest_pre": {"label": "rest_pre", "description": "baseline"},
+    "music_block": {"label": "music_block"},
+}
 
 
-# ----------------------------------------------------------------------
-# Rename
-# ----------------------------------------------------------------------
-def test_rename_request_via_qinputdialog_persists(main_window, monkeypatch):
-    """Emitting ``sigRenameRequested`` opens QInputDialog; mocking it to
-    return a new name renames the section in-memory and in sections.yml."""
-    from qtpy.QtWidgets import QInputDialog
-
+@pytest.fixture
+def study(tmp_path):
+    """The study's shared section definitions; no edit may change them."""
     from rrational.gui.persistence import load_sections, save_sections
 
-    # Seed sections.yml with an existing entry so we can verify the
-    # payload is preserved across the rename.
-    save_sections({"rest_pre": {"label": "rest_pre", "description": "baseline"}})
+    save_sections(STUDY)
+    yield
+    assert load_sections() == STUDY
 
-    monkeypatch.setattr(
-        QInputDialog, "getText", lambda *a, **kw: ("rest_baseline", True)
+
+def _open(window, name="a.csv", start=T0, bounds=((0, 99), (100, 299))):
+    """Open a recording as if its file was read again."""
+    from rrational.inspector.data_loader import Dataset, InspectorData, SectionMeta
+
+    t = start + np.arange(300) * 1.0
+    names = ["rest_pre", "music_block"]
+    data = InspectorData(
+        t=t,
+        v=np.full(300, 900.0),
+        sections=[
+            SectionMeta(n, float(t[a]), float(t[b]), b - a + 1)
+            for n, (a, b) in zip(names, bounds)
+        ],
     )
+    window.close_all_datasets()
+    window.set_active_dataset(window.add_dataset(Dataset(name=name, data=data)))
+    return window._data
 
+
+def _sections(window, start=T0):
+    return [
+        (s.name, round(s.t_start - start, 3), round(s.t_end - start, 3), s.beat_count)
+        for s in window._data.sections
+    ]
+
+
+def test_moved_edge_survives_reopening(main_window, study):
+    _open(main_window)
     plot = main_window._browse_tab._plot
     plot.set_section_edit_mode(True)
+    plot._sections_by_label["rest_pre"].setRegion((T0 + 10, T0 + 79))
+    edited = [("rest_pre", 10, 79, 70), ("music_block", 100, 299, 200)]
+    assert _sections(main_window) == edited
+
+    _open(main_window)
+
+    assert _sections(main_window) == edited
+    lo, hi = plot._sections_by_label["rest_pre"].getRegion()
+    assert (lo - T0, hi - T0) == pytest.approx((10, 79))
+
+
+def test_rename_split_and_delete_survive_reopening(main_window, study, monkeypatch):
+    from qtpy.QtWidgets import QInputDialog
+
+    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **kw: ("ruhe", True))
+    _open(main_window)
+    plot = main_window._browse_tab._plot
     plot.sigSectionRenameRequested.emit("rest_pre")
+    plot.sigSectionSplitRequested.emit("music_block", T0 + 200)
+    plot.sigSectionDeleteRequested.emit("music_block_b")
+    edited = [("ruhe", 0, 99, 100), ("music_block_a", 100, 200, 101)]
+    assert _sections(main_window) == edited
+    tree = main_window._browse_tab._dataset_tree.topLevelItem(0)
+    assert tree.childCount() == 2 and tree.child(0).text(0).startswith("ruhe")
 
-    names = [s.name for s in main_window._data.sections]
-    assert "rest_baseline" in names
-    assert "rest_pre" not in names
+    _open(main_window)
 
-    on_disk = load_sections()
-    assert "rest_baseline" in on_disk
-    assert "rest_pre" not in on_disk
-    # The "description" payload survives the rename.
-    assert on_disk["rest_baseline"].get("description") == "baseline"
+    assert _sections(main_window) == edited
+
+
+def test_other_recordings_keep_their_sections(main_window, study):
+    _open(main_window)
+    main_window._on_section_delete_requested("rest_pre")
+
+    _open(main_window, name="b.csv")
+    assert [s[0] for s in _sections(main_window)] == ["rest_pre", "music_block"]
+    _open(main_window, name="a.rrational")
+    assert [s[0] for s in _sections(main_window)] == ["rest_pre", "music_block"]
+
+
+def test_edits_follow_a_recording_without_clock(main_window, study):
+    """Its start is the file date, which a copy changes. Sub-second starts also
+    check that rounding never drops the beat at the edge."""
+    _open(main_window)
+    main_window._on_section_edited("rest_pre", T0 + 10, T0 + 79)
+
+    for start in (T0 + 86_400.1234567, T0 + 5.7654321):
+        _open(main_window, start=start)
+        assert _sections(main_window, start)[0] == ("rest_pre", 10, 79, 70)
+
+
+def test_edits_are_not_used_when_the_file_has_other_sections(main_window, study):
+    _open(main_window)
+    main_window._on_section_edited("rest_pre", T0 + 10, T0 + 79)
+
+    _open(main_window, bounds=((0, 49), (50, 299)))
+
+    assert _sections(main_window)[0] == ("rest_pre", 0, 49, 50)
+    panel = main_window._browse_tab._preprocessing_panel
+    assert "other sections" in panel._section_note.text()
+
+
+def test_damaged_section_file_is_reported(main_window, study, tmp_path):
+    _open(main_window)
+    main_window._on_section_delete_requested("rest_pre")
+    (path,) = tmp_path.rglob("a_csv_sections.yml")
+    path.write_text("sections: [", encoding="utf-8")
+
+    _open(main_window)
+
+    assert len(_sections(main_window)) == 2
+    panel = main_window._browse_tab._preprocessing_panel
+    assert "could not be read" in panel._section_note.text()
+
+
+def test_reset_brings_the_file_sections_back(main_window, study, tmp_path):
+    _open(main_window)
+    panel = main_window._browse_tab._preprocessing_panel
+    assert panel._reset_sections_btn.isHidden()
+    main_window._on_section_delete_requested("rest_pre")
+    main_window._on_section_delete_requested("music_block")
+    assert _sections(main_window) == []
+    assert not panel._reset_sections_btn.isHidden()
+
+    panel._reset_sections_btn.click()
+
+    original = [("rest_pre", 0, 99, 100), ("music_block", 100, 299, 200)]
+    assert _sections(main_window) == original
+    assert panel._reset_sections_btn.isHidden()
+    assert not list(tmp_path.rglob("a_csv_sections.yml"))
+    _open(main_window)
+    assert _sections(main_window) == original
+
+
+def test_redraw_keeps_the_zone_count(main_window, study):
+    from rrational.inspector.exclusion_persistence import ExclusionZone
+
+    _open(main_window)
+    main_window._browse_tab._plot.add_exclusion_zone(ExclusionZone(T0 + 5, T0 + 9))
+
+    main_window._on_section_delete_requested("music_block")
+
+    assert main_window._info_dock._exclusions_label.text() == "1"
+
+
+def test_a_section_name_is_used_once(main_window, study, monkeypatch):
+    from qtpy.QtWidgets import QInputDialog
+
+    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **kw: ("music_block", True))
+    _open(main_window)
+    main_window._on_section_rename_requested("rest_pre")
+    assert [s[0] for s in _sections(main_window)] == ["rest_pre", "music_block"]
 
 
 def test_rename_request_cancelled_is_noop(main_window, monkeypatch):
@@ -178,40 +278,9 @@ def test_rename_request_cancelled_is_noop(main_window, monkeypatch):
 
 
 # ----------------------------------------------------------------------
-# Delete
-# ----------------------------------------------------------------------
-def test_delete_request_persists(main_window):
-    from rrational.gui.persistence import load_sections, save_sections
-
-    # Seed sections.yml with both target + another, so we can verify the
-    # delete affects only the chosen one.
-    save_sections(
-        {
-            "rest_pre": {"label": "rest_pre"},
-            "music_block": {"label": "music_block"},
-        }
-    )
-
-    plot = main_window._browse_tab._plot
-    plot.set_section_edit_mode(True)
-    plot.sigSectionDeleteRequested.emit("rest_pre")
-
-    names = [s.name for s in main_window._data.sections]
-    assert "rest_pre" not in names
-    # The other in-memory sections survive.
-    assert "music_block" in names
-
-    on_disk = load_sections()
-    assert "rest_pre" not in on_disk
-    assert "music_block" in on_disk  # other sections preserved
-
-
-# ----------------------------------------------------------------------
 # Split
 # ----------------------------------------------------------------------
 def test_split_request_creates_two_sections(main_window):
-    from rrational.gui.persistence import load_sections
-
     plot = main_window._browse_tab._plot
     plot.set_section_edit_mode(True)
 
@@ -235,11 +304,6 @@ def test_split_request_creates_two_sections(main_window):
     assert b.t_end == pytest.approx(target.t_end, abs=1.5)
     assert a.t_end == pytest.approx(b.t_start, abs=1e-6)
 
-    on_disk = load_sections()
-    assert f"{target.name}_a" in on_disk
-    assert f"{target.name}_b" in on_disk
-    assert target.name not in on_disk
-
 
 def test_split_outside_section_is_noop(main_window):
     """Splitting at a point that lies outside the section's range
@@ -253,3 +317,45 @@ def test_split_outside_section_is_noop(main_window):
     plot.sigSectionSplitRequested.emit(target.name, bad_t)
     after = [s.name for s in main_window._data.sections]
     assert before == after
+
+
+def test_each_project_has_its_own_edits(main_window, study, tmp_path):
+    from rrational.gui.project import ProjectManager
+    from rrational.inspector.exclusion_persistence import (
+        ExclusionZone,
+        load_exclusion_zones,
+    )
+
+    first, second = (
+        ProjectManager.create_project(tmp_path / name, name) for name in ("A", "B")
+    )
+    plot = main_window._browse_tab._plot
+    main_window.set_active_project(first)
+    _open(main_window)
+    main_window._on_section_edited("rest_pre", T0 + 10, T0 + 79)
+    plot.add_exclusion_zone(ExclusionZone(T0 + 20, T0 + 30))
+
+    main_window.set_active_project(second)
+
+    assert _sections(main_window)[0] == ("rest_pre", 0, 99, 100)
+    assert plot._exclusion_zones == []
+    plot.add_exclusion_zone(ExclusionZone(T0 + 50, T0 + 60))
+    (zone,) = load_exclusion_zones("a", project_path=second.project_path)
+    assert zone.start_t == T0 + 50
+
+    main_window.set_active_project(first)
+
+    assert _sections(main_window)[0] == ("rest_pre", 10, 79, 70)
+    assert [z.start_t for z in plot._exclusion_zones] == [T0 + 20]
+
+
+def test_open_folder_skips_event_files(main_window, tmp_path, monkeypatch):
+    for name in ("x_RR_1.csv", "x_Events_1.csv", "x_RR_2.csv", "x_Events_2.csv"):
+        (tmp_path / "raw" / name).parent.mkdir(exist_ok=True)
+        (tmp_path / "raw" / name).touch()
+    opened = []
+    monkeypatch.setattr(main_window, "open_path", lambda p: opened.append(p.name))
+
+    main_window.open_folder(tmp_path / "raw")
+
+    assert opened == ["x_RR_1.csv", "x_RR_2.csv"]

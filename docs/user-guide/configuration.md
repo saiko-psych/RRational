@@ -58,6 +58,7 @@ Some settings are always stored globally in `~/.rrational/`:
 | Data | Project Mode | No Project |
 |------|-------------|------------|
 | Events, exclusion zones | `data/processed/*.yml` | `~/.rrational/` |
+| Section edits made in the Inspector (one recording each) | `data/processed/*_sections.yml` | `~/.rrational/inspector/` |
 | Groups, sections, events config | `config/*.yml` | `~/.rrational/` |
 | Plot options, recent projects | `~/.rrational/settings.yml` | Same |
 | Ready for Analysis exports | `data/processed/*.rrational` | `~/.rrational/` |

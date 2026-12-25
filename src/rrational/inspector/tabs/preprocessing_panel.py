@@ -235,6 +235,20 @@ class PreprocessingPanel(QWidget):
         )
         self._toggle_section_edit.toggled.connect(self._on_toggle_section_edit)
         section_layout.addWidget(self._toggle_section_edit)
+        self._section_note = QLabel("")
+        self._section_note.setWordWrap(True)
+        self._section_note.setProperty("muted", True)
+        section_layout.addWidget(self._section_note)
+        self._reset_sections_btn = QPushButton("Reset sections")
+        self._reset_sections_btn.setToolTip(
+            "Discard the section edits of this recording and use the sections "
+            "of the file again"
+        )
+        self._reset_sections_btn.clicked.connect(
+            lambda _checked: self._main_window.reset_sections()
+        )
+        section_layout.addWidget(self._reset_sections_btn)
+        self.refresh_section_state()
         layout.addWidget(section_box)
 
         # --- Group 4: Export + Annotations ----------------------------------
@@ -371,6 +385,7 @@ class PreprocessingPanel(QWidget):
         self._undo_stack.clear()
         self._redo_stack.clear()
         self._export_done_once = False
+        self.refresh_section_state()
         if data is None:
             self._summary.setText(
                 "<i>No dataset loaded.</i> Use File → Open to load a recording."
@@ -990,6 +1005,18 @@ class PreprocessingPanel(QWidget):
     def _on_toggle_show_artifacts(self, checked: bool) -> None:
         plot = self._main_window._browse_tab._plot
         plot.set_artifacts_visible(checked)
+
+    def refresh_section_state(self) -> None:
+        """Show whether the sections of this recording were edited."""
+        idx = self._main_window._active_idx
+        ds = self._main_window._datasets[idx] if idx is not None else None
+        note = ds.section_note if ds is not None else ""
+        edited = ds is not None and ds.sections_edited
+        if edited and not note:
+            note = "Sections of this recording were edited."
+        self._section_note.setText(note)
+        self._section_note.setVisible(bool(note))
+        self._reset_sections_btn.setVisible(edited)
 
     def _on_toggle_section_edit(self, checked: bool) -> None:
         """Flip the plot's section-edit mode."""

@@ -13,9 +13,9 @@ Linux INI).
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
-import numpy as np
 from qtpy.QtCore import QEvent, QObject, Qt
 from qtpy.QtGui import QAction, QKeySequence
 from qtpy.QtWidgets import (
@@ -36,7 +36,7 @@ from rrational.gui.project import (
     remove_recent_project,
 )
 from rrational.inspector import persistence, settings
-from rrational.inspector.data_loader import Dataset, InspectorData
+from rrational.inspector.data_loader import Dataset, InspectorData, is_event_file
 from rrational.inspector.history import (
     BatchPreprocess,
     HistoryRecorder,
@@ -45,6 +45,11 @@ from rrational.inspector.history import (
     to_script,
 )
 from rrational.inspector.results_store import ResultsStore
+from rrational.inspector.section_persistence import (
+    count_beats,
+    load_section_edits,
+    save_section_edits,
+)
 from rrational.inspector.tabs import (
     AnalysisTab,
     BrowseTab,
@@ -256,12 +261,13 @@ class MainWindow(QMainWindow):
         # headless tests + snapshot tooling indefinitely).
         # mark_onboarded() runs when the user dismisses the dialog.
         if not self.test_mode:
+            from qtpy.QtCore import QTimer
+
             from rrational.inspector.onboarding import (
                 is_onboarded,
                 mark_onboarded,
             )
             from rrational.inspector.walkthrough import WalkthroughDialog
-            from qtpy.QtCore import QTimer
 
             if not is_onboarded():
 
@@ -485,7 +491,7 @@ class MainWindow(QMainWindow):
 
         # Section-edit signal wiring. The plot emits each event from its
         # SectionRegion children; MainWindow mutates the active dataset's
-        # SectionMeta + persists via gui.persistence.save_sections.
+        # SectionMeta + saves them for this recording.
         self._browse_tab._plot.sigSectionEdited.connect(self._on_section_edited)
         self._browse_tab._plot.sigSectionRenameRequested.connect(
             self._on_section_rename_requested
@@ -1114,9 +1120,9 @@ class MainWindow(QMainWindow):
 
         from rrational.inspector.app import (
             _FONT_SCALE_KEY,
-            _resolve_theme_mode,
             FONT_SCALE_MAX,
             FONT_SCALE_MIN,
+            _resolve_theme_mode,
         )
         from rrational.inspector.style import apply_app_theme
 
@@ -1162,8 +1168,8 @@ class MainWindow(QMainWindow):
 
     def _update_cursor_readout(self, t: float, v: float) -> None:
         """Format the (time, RR) reading from the plot's cursor signal."""
-        from datetime import datetime
         import math
+        from datetime import datetime
 
         time_str = datetime.fromtimestamp(t).strftime("%H:%M:%S")
         if math.isnan(v):
@@ -1523,6 +1529,7 @@ class MainWindow(QMainWindow):
         # wholesale so closing a project + reopening another never bleeds
         # rows between them.
         self._load_results_cache()
+        self._reload_saved_edits()
         self._update_window_title()
         self._refresh_project_badge()
         # After opening a project, jump to the Data tab (Streamlit mode)
@@ -1538,6 +1545,25 @@ class MainWindow(QMainWindow):
                 idx = self._tabs_widget.indexOf(target)
                 if idx >= 0 and self._tabs_widget.isTabVisible(idx):
                     self._tabs_widget.setCurrentIndex(idx)
+
+    def _reload_saved_edits(self) -> None:
+        """Show the open recordings with the edits of the current project.
+
+        Each project has its own marks, zones, annotations and sections. The
+        ones of the previous project would otherwise stay on screen and be
+        saved into the new one with the next change.
+        """
+        if not self._datasets:
+            return
+        for ds in self._datasets:
+            ds.data.sections = [replace(s) for s in ds.file_sections]
+            ds.sections_edited = False
+            ds.corrected_v = None
+            ds.use_corrected = False
+            ds.shared_marks = set()
+            self._restore_section_edits(ds)
+        self._notify_tabs_workspace_changed()
+        self._notify_tabs_active_changed()
 
     def close_project(self) -> None:
         """Close the current project (datasets stay loaded)."""
@@ -1790,7 +1816,8 @@ class MainWindow(QMainWindow):
             raw_files: list[Path] = []
             for ext in ("*.csv", "*.txt", "*.dat"):
                 raw_files.extend(glob(ext))
-            return sorted(raw_files)
+            # Event lists come in with the recording they belong to.
+            return sorted(p for p in raw_files if not is_event_file(p))
 
         files = _collect(folder.glob)
         if not files and any(p.is_dir() for p in folder.iterdir()):
@@ -1980,6 +2007,7 @@ class MainWindow(QMainWindow):
 
     def add_dataset(self, ds: Dataset) -> int:
         """Append a dataset to the workspace. Returns its index."""
+        self._restore_section_edits(ds)
         self._datasets.append(ds)
         self._notify_tabs_workspace_changed()
         return len(self._datasets) - 1
@@ -3006,17 +3034,6 @@ class MainWindow(QMainWindow):
     def _project_path_for_sections(self):
         return self._project.project_path if self._project is not None else None
 
-    def _persist_sections_yaml(self, sections_yaml: dict) -> None:
-        """Write the sections.yml back via gui.persistence.save_sections."""
-        from rrational.gui.persistence import save_sections
-
-        save_sections(sections_yaml, project_path=self._project_path_for_sections())
-
-    def _load_sections_yaml(self) -> dict:
-        from rrational.gui.persistence import load_sections
-
-        return load_sections(project_path=self._project_path_for_sections()) or {}
-
     def _active_data(self):
         """Return the active dataset's InspectorData or None."""
         if self._active_idx is None:
@@ -3025,42 +3042,77 @@ class MainWindow(QMainWindow):
             return None
         return self._datasets[self._active_idx].data
 
-    @staticmethod
-    def _count_beats(data, t_start: float, t_end: float) -> int:
-        """Number of beats between two times, both included."""
-        inside = (data.t >= t_start) & (data.t <= t_end) & np.isfinite(data.v)
-        return int(np.count_nonzero(inside))
+    def _section_changed(self, message: str, *, redraw: bool = True) -> None:
+        """Save the active recording's sections and show them everywhere."""
+        ds = self._datasets[self._active_idx]
+        try:
+            ds.sections_edited = save_section_edits(
+                ds.name,
+                ds.data,
+                ds.file_sections,
+                project_path=self._project_path_for_sections(),
+            )
+            ds.section_note = ""
+        except (OSError, ValueError) as exc:
+            ds.section_note = f"Section change could not be saved: {exc}"
+            message = ds.section_note
+        self._notify_tabs_workspace_changed()
+        if redraw:
+            self._notify_tabs_active_changed()
+        self._browse_tab._preprocessing_panel.refresh_section_state()
+        self.statusBar().showMessage(message, 3000)
+
+    def _restore_section_edits(self, ds: Dataset) -> None:
+        """Apply the section edits that were saved for this recording."""
+        ds.file_sections = [replace(s) for s in ds.data.sections]
+        edited, ds.section_note = load_section_edits(
+            ds.name, ds.data, project_path=self._project_path_for_sections()
+        )
+        if edited is not None:
+            ds.data.sections = edited
+            ds.sections_edited = True
+
+    def reset_sections(self) -> None:
+        """Discard all section edits of the active recording."""
+        if self._active_data() is None:
+            return
+        ds = self._datasets[self._active_idx]
+        if not self.test_mode:
+            answer = QMessageBox.question(
+                self,
+                "Reset sections",
+                f"Discard all section edits of {ds.name}?",
+            )
+            if answer != QMessageBox.Yes:
+                return
+        ds.data.sections = [replace(s) for s in ds.file_sections]
+        self._section_changed("Sections reset to the recording file")
+
+    def _section_name_taken(self, *names: str) -> bool:
+        """Sections are looked up by name, so a name may occur only once."""
+        taken = {s.name for s in self._active_data().sections} & set(names)
+        if taken:
+            self.statusBar().showMessage(
+                f"Section '{sorted(taken)[0]}' already exists", 4000
+            )
+        return bool(taken)
 
     def _on_section_edited(self, name: str, t_start: float, t_end: float) -> None:
-        """Drag finished on a region — update the in-memory SectionMeta
-        AND persist the new bounds into sections.yml."""
+        """Drag finished on a region: update its SectionMeta and save."""
         data = self._active_data()
         if data is None:
             return
-        # Mutate the in-memory section boundary.
         for sec in data.sections:
             if sec.name == name:
                 sec.t_start = float(t_start)
                 sec.t_end = float(t_end)
-                sec.beat_count = self._count_beats(data, sec.t_start, sec.t_end)
+                sec.beat_count = count_beats(data, sec.t_start, sec.t_end)
                 break
-        self._browse_tab.on_workspace_changed()
-        # Persist into sections.yml — preserve any existing definition
-        # fields (label, start_events, end_events, description) and only
-        # update t_start / t_end. Sections that were never defined in the
-        # YAML are created with just the boundary fields.
-        sections_yaml = self._load_sections_yaml()
-        entry = dict(sections_yaml.get(name) or {})
-        entry["t_start"] = float(t_start)
-        entry["t_end"] = float(t_end)
-        sections_yaml[name] = entry
-        self._persist_sections_yaml(sections_yaml)
-        self.statusBar().showMessage(f"Updated section '{name}' boundaries", 3000)
+        # The plot already shows the new edge; a redraw would reset the zoom.
+        self._section_changed(f"Updated section '{name}' boundaries", redraw=False)
 
     def _on_section_rename_requested(self, old_name: str) -> None:
-        """Right-click → Rename. Prompts for a new label + renames in-memory
-        + renames in sections.yml (preserving payload), then re-renders the
-        plot so the SectionRegion picks up the new label."""
+        """Right-click → Rename. Prompts for a new name for this recording."""
         from qtpy.QtWidgets import QInputDialog
 
         data = self._active_data()
@@ -3082,49 +3134,26 @@ class MainWindow(QMainWindow):
         new_name = (new_name or "").strip()
         if not new_name or new_name == old_name:
             return
-        # Update in-memory SectionMeta.
+        if self._section_name_taken(new_name):
+            return
         for sec in data.sections:
             if sec.name == old_name:
                 sec.name = new_name
                 break
-        # Update sections.yml — move the entry under the new key and
-        # also update its "label" field if it matches the old name.
-        sections_yaml = self._load_sections_yaml()
-        if old_name in sections_yaml:
-            entry = dict(sections_yaml.pop(old_name))
-        else:
-            # Section was only known via the .rrational; create an entry
-            # so the rename is preserved across reload.
-            entry = {}
-        # Mirror the new name onto the YAML's "label" field if the user
-        # had been keeping label == old_name (the most common case).
-        if entry.get("label", old_name) == old_name:
-            entry["label"] = new_name
-        sections_yaml[new_name] = entry
-        self._persist_sections_yaml(sections_yaml)
-        # Re-render so the plot's SectionRegion picks up the new name.
-        self._browse_tab.on_active_dataset_changed(data)
-        self.statusBar().showMessage(
-            f"Renamed section '{old_name}' to '{new_name}'", 3000
-        )
+        self._section_changed(f"Renamed section '{old_name}' to '{new_name}'")
 
     def _on_section_delete_requested(self, name: str) -> None:
-        """Right-click → Delete. Drops the section from the dataset AND
-        from sections.yml, then re-renders."""
+        """Right-click → Delete. Drops the section from this recording."""
         data = self._active_data()
         if data is None:
             return
         data.sections = [s for s in data.sections if s.name != name]
-        sections_yaml = self._load_sections_yaml()
-        sections_yaml.pop(name, None)
-        self._persist_sections_yaml(sections_yaml)
-        self._browse_tab.on_active_dataset_changed(data)
-        self.statusBar().showMessage(f"Deleted section '{name}'", 3000)
+        self._section_changed(f"Deleted section '{name}'")
 
     def _on_section_split_requested(self, name: str, t_split: float) -> None:
         """Right-click → Split. Splits ``name`` at ``t_split`` into
         ``{name}_a`` and ``{name}_b`` with the cursor as the new
-        boundary, then persists + re-renders."""
+        boundary."""
         from rrational.inspector.data_loader import SectionMeta
 
         data = self._active_data()
@@ -3142,34 +3171,21 @@ class MainWindow(QMainWindow):
             return
         name_a = f"{name}_a"
         name_b = f"{name}_b"
+        if self._section_name_taken(name_a, name_b):
+            return
         new_a = SectionMeta(
             name=name_a,
             t_start=target.t_start,
             t_end=snapped,
-            beat_count=self._count_beats(data, target.t_start, snapped),
+            beat_count=count_beats(data, target.t_start, snapped),
         )
         new_b = SectionMeta(
             name=name_b,
             t_start=snapped,
             t_end=target.t_end,
-            beat_count=self._count_beats(data, snapped, target.t_end),
+            beat_count=count_beats(data, snapped, target.t_end),
         )
         # Replace the old section with the two halves at the same position.
         idx = data.sections.index(target)
         data.sections[idx : idx + 1] = [new_a, new_b]
-        # sections.yml update — keep any existing payload as a template.
-        sections_yaml = self._load_sections_yaml()
-        template = dict(sections_yaml.pop(name, {}))
-        a_entry = dict(template)
-        a_entry["t_start"] = target.t_start
-        a_entry["t_end"] = snapped
-        b_entry = dict(template)
-        b_entry["t_start"] = snapped
-        b_entry["t_end"] = target.t_end
-        sections_yaml[name_a] = a_entry
-        sections_yaml[name_b] = b_entry
-        self._persist_sections_yaml(sections_yaml)
-        self._browse_tab.on_active_dataset_changed(data)
-        self.statusBar().showMessage(
-            f"Split '{name}' into '{name_a}' / '{name_b}'", 3000
-        )
+        self._section_changed(f"Split '{name}' into '{name_a}' / '{name_b}'")

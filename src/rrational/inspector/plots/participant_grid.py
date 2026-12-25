@@ -97,6 +97,16 @@ class ParticipantGridWidget(pg.GraphicsLayoutWidget):
         # a ``(subject_id) -> None`` to delegate the cell click to the
         # main tachogram dialog. Default is a no-op.
         self.on_subject_click = lambda _subject_id: None
+        self._subjects: list[str] = []
+        # One connection for the whole grid: the scene reports every click.
+        self.scene().sigMouseClicked.connect(self._on_click)
+
+    def _on_click(self, ev) -> None:
+        """Report the subject whose cell was clicked."""
+        for plot, subject_id in zip(self._cells, self._subjects):
+            if plot.sceneBoundingRect().contains(ev.scenePos()):
+                self.on_subject_click(subject_id)
+                return
 
     # ------------------------------------------------------------------
     # Data population
@@ -117,6 +127,7 @@ class ParticipantGridWidget(pg.GraphicsLayoutWidget):
 
         self.clear()
         self._cells = []
+        self._subjects = []
         if not datasets:
             return
 
@@ -171,7 +182,10 @@ class ParticipantGridWidget(pg.GraphicsLayoutWidget):
                 fill=QColor(*id_fill),
             )
             id_item.setFont(id_font)
-            plot.addItem(id_item)
+            # ignoreBounds: the badge follows the view edge. Counted into the
+            # auto range it pushed that edge outwards without end, and the
+            # curve shrank to nothing.
+            plot.addItem(id_item, ignoreBounds=True)
             vb_id = plot.getViewBox()
             vb_id.sigRangeChanged.connect(
                 lambda *_args, b=id_item, p=plot: _pin_top_left(b, p)
@@ -200,15 +214,11 @@ class ParticipantGridWidget(pg.GraphicsLayoutWidget):
                 vb.sigRangeChanged.connect(
                     lambda *_args, b=badge, p=plot: _pin_top_right(b, p)
                 )
-                plot.addItem(badge)
+                plot.addItem(badge, ignoreBounds=True)
                 _pin_top_right(badge, plot)
 
-            # Click-to-zoom: capture the subject_id in default-arg so
-            # the lambda doesn't close over the loop variable.
-            plot.scene().sigMouseClicked.connect(
-                lambda _ev, sid=subject_id: self.on_subject_click(sid)
-            )
             self._cells.append(plot)
+            self._subjects.append(subject_id)
 
         # Round 16 — left-pin the row when n < n_cols. Without a stretch
         # spacer on the right, pyqtgraph's GraphicsLayout stretches the

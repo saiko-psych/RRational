@@ -145,6 +145,17 @@ class RRViewBox(pg.ViewBox):
         # (``axis=1``) the wheel still zooms the RR range.
         super().wheelEvent(ev, axis=0 if axis is None else axis)
 
+    def mouseClickEvent(self, ev) -> None:  # noqa: N802 — Qt API
+        # Section bands are drawn behind this box, so PyQtGraph offers a click
+        # to the box first and the plot menu hid the section menu.
+        if ev.button() == Qt.RightButton:
+            t = self.mapSceneToView(ev.scenePos()).x()
+            for item in self.addedItems:
+                if isinstance(item, SectionRegion) and item.is_editable_at(t):
+                    item.mouseClickEvent(ev)
+                    return
+        super().mouseClickEvent(ev)
+
     def mouseDragEvent(self, ev, axis=None) -> None:  # noqa: N802 — Qt API
         # In exclusion / annotation mode we intercept LEFT-button drags
         # only. Middle / right keep their stock zoom/menu semantics so
@@ -214,8 +225,8 @@ class RRPlotWidget(pg.PlotWidget):
 
     # Section editing signals. Emitted by SectionRegion handles after a
     # drag finishes or a context-menu action is chosen. MainWindow
-    # connects these to mutate the active dataset's SectionMeta + persist
-    # via gui.persistence.save_sections.
+    # connects these to mutate the active dataset's SectionMeta + save
+    # it for this recording (section_persistence).
     sigSectionEdited = Signal(str, float, float)  # label, new_t_start, new_t_end
     sigSectionRenameRequested = Signal(str)
     sigSectionDeleteRequested = Signal(str)
