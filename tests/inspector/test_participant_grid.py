@@ -101,3 +101,30 @@ def test_n2_layout_left_pins_with_placeholders(qtbot):
     # themselves keep their max-width cap.
     for cell in w._cells:
         assert cell.maximumWidth() > 0
+
+
+def test_curves_fill_their_cells_and_a_click_means_one(qtbot):
+    from qtpy.QtCore import Qt
+
+    from rrational.inspector.plots.participant_grid import ParticipantGridWidget
+
+    grid = ParticipantGridWidget(n_cols=2)
+    qtbot.addWidget(grid)
+    grid.resize(900, 300)
+    grid.show()
+    qtbot.waitExposed(grid)
+    clicked = []
+    grid.on_subject_click = clicked.append
+    t = np.arange(300.0)
+    for _ in range(2):  # a rebuilt grid must not report clicks twice
+        grid.set_datasets([("S01", t, 800 + t / 10), ("S02", t, 900 + t / 10)])
+    qtbot.wait(100)
+
+    for plot in grid._cells:
+        (t_lo, t_hi), (v_lo, v_hi) = plot.getViewBox().viewRange()
+        assert t_hi - t_lo < 400
+        assert v_hi - v_lo < 60
+
+    centre = grid._cells[1].sceneBoundingRect().center()
+    qtbot.mouseClick(grid.viewport(), Qt.LeftButton, pos=grid.mapFromScene(centre))
+    assert clicked == ["S02"]

@@ -317,3 +317,45 @@ def test_split_outside_section_is_noop(main_window):
     plot.sigSectionSplitRequested.emit(target.name, bad_t)
     after = [s.name for s in main_window._data.sections]
     assert before == after
+
+
+def test_each_project_has_its_own_edits(main_window, study, tmp_path):
+    from rrational.gui.project import ProjectManager
+    from rrational.inspector.exclusion_persistence import (
+        ExclusionZone,
+        load_exclusion_zones,
+    )
+
+    first, second = (
+        ProjectManager.create_project(tmp_path / name, name) for name in ("A", "B")
+    )
+    plot = main_window._browse_tab._plot
+    main_window.set_active_project(first)
+    _open(main_window)
+    main_window._on_section_edited("rest_pre", T0 + 10, T0 + 79)
+    plot.add_exclusion_zone(ExclusionZone(T0 + 20, T0 + 30))
+
+    main_window.set_active_project(second)
+
+    assert _sections(main_window)[0] == ("rest_pre", 0, 99, 100)
+    assert plot._exclusion_zones == []
+    plot.add_exclusion_zone(ExclusionZone(T0 + 50, T0 + 60))
+    (zone,) = load_exclusion_zones("a", project_path=second.project_path)
+    assert zone.start_t == T0 + 50
+
+    main_window.set_active_project(first)
+
+    assert _sections(main_window)[0] == ("rest_pre", 10, 79, 70)
+    assert [z.start_t for z in plot._exclusion_zones] == [T0 + 20]
+
+
+def test_open_folder_skips_event_files(main_window, tmp_path, monkeypatch):
+    for name in ("x_RR_1.csv", "x_Events_1.csv", "x_RR_2.csv", "x_Events_2.csv"):
+        (tmp_path / "raw" / name).parent.mkdir(exist_ok=True)
+        (tmp_path / "raw" / name).touch()
+    opened = []
+    monkeypatch.setattr(main_window, "open_path", lambda p: opened.append(p.name))
+
+    main_window.open_folder(tmp_path / "raw")
+
+    assert opened == ["x_RR_1.csv", "x_RR_2.csv"]

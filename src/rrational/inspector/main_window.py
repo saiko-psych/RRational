@@ -36,7 +36,7 @@ from rrational.gui.project import (
     remove_recent_project,
 )
 from rrational.inspector import persistence, settings
-from rrational.inspector.data_loader import Dataset, InspectorData
+from rrational.inspector.data_loader import Dataset, InspectorData, is_event_file
 from rrational.inspector.history import (
     BatchPreprocess,
     HistoryRecorder,
@@ -1529,6 +1529,7 @@ class MainWindow(QMainWindow):
         # wholesale so closing a project + reopening another never bleeds
         # rows between them.
         self._load_results_cache()
+        self._reload_saved_edits()
         self._update_window_title()
         self._refresh_project_badge()
         # After opening a project, jump to the Data tab (Streamlit mode)
@@ -1544,6 +1545,25 @@ class MainWindow(QMainWindow):
                 idx = self._tabs_widget.indexOf(target)
                 if idx >= 0 and self._tabs_widget.isTabVisible(idx):
                     self._tabs_widget.setCurrentIndex(idx)
+
+    def _reload_saved_edits(self) -> None:
+        """Show the open recordings with the edits of the current project.
+
+        Each project has its own marks, zones, annotations and sections. The
+        ones of the previous project would otherwise stay on screen and be
+        saved into the new one with the next change.
+        """
+        if not self._datasets:
+            return
+        for ds in self._datasets:
+            ds.data.sections = [replace(s) for s in ds.file_sections]
+            ds.sections_edited = False
+            ds.corrected_v = None
+            ds.use_corrected = False
+            ds.shared_marks = set()
+            self._restore_section_edits(ds)
+        self._notify_tabs_workspace_changed()
+        self._notify_tabs_active_changed()
 
     def close_project(self) -> None:
         """Close the current project (datasets stay loaded)."""
@@ -1796,7 +1816,8 @@ class MainWindow(QMainWindow):
             raw_files: list[Path] = []
             for ext in ("*.csv", "*.txt", "*.dat"):
                 raw_files.extend(glob(ext))
-            return sorted(raw_files)
+            # Event lists come in with the recording they belong to.
+            return sorted(p for p in raw_files if not is_event_file(p))
 
         files = _collect(folder.glob)
         if not files and any(p.is_dir() for p in folder.iterdir()):
