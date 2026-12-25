@@ -25,74 +25,57 @@ tab).
 2. Open the **Tools** menu and choose
    *Export to BIDS-physio…*.
 3. In the dialog:
-   - **Participant ID** (`sub-<id>`) — required, alphanumeric.
-   - **Session ID** (`ses-<id>`) — optional, omit for single-session
-     studies.
-   - **Task name** (`task-<name>`) — required, defaults to
-     `cardiac`.
-   - **Output directory** — typically your BIDS root or a
-     `sourcedata/` subfolder.
-   - **Anonymize** — see below.
-4. Click **Export**. RRational writes two files into the chosen
-   directory.
+   - **Participant** (`sub-<id>`) — required; suggested from the
+     participant ID in the file name.
+   - **Session** (`ses-<id>`) — optional, leave empty for
+     single-session studies.
+   - **Task** (`task-<name>`) — required, defaults to `rest`.
+   - **Include recording date, experimenter and notes** — off by
+     default, see below.
+4. Click **OK** and choose the dataset folder. This can be a new
+   folder, an existing BIDS dataset or any folder inside one.
 
-### Output naming
+### Output
 
 ```text
-sub-<pid>[_ses-<ses>]_task-<task>_recording-cardiac_physio.tsv.gz
-sub-<pid>[_ses-<ses>]_task-<task>_recording-cardiac_physio.json
+dataset_description.json      (only if missing)
+participants.tsv              (the participant is added if missing)
+sub-<pid>/[ses-<ses>/]beh/
+    sub-<pid>[_ses-<ses>]_task-<task>_recording-cardiac_physio.tsv.gz
+    sub-<pid>[_ses-<ses>]_task-<task>_recording-cardiac_physio.json
 ```
 
-The `.tsv.gz` is a single-column gzipped TSV of RR intervals (ms).
-The `.json` sidecar carries the BIDS-required metadata for the
-recording.
+The `.tsv.gz` has one row per beat and two columns: `timestamp`
+(seconds since the first beat) and `cardiac` (RR interval in ms).
+
+The export holds the **RR intervals as recorded**. Exclusion zones,
+artifact corrections, sections and events are not part of it; they stay
+in your project and in the `.rrational` export.
+
+If you combine the export with EEG or fMRI data, move the two files into
+the folder of that data (`eeg/`, `func/`) and set `StartTime` to the
+start of the RR recording relative to it, in seconds.
 
 ### Sidecar fields
 
-**Required (BIDS spec):**
+- `SamplingFrequency` — the mean beat rate in Hz. BIDS expects evenly
+  sampled signals and requires this field; RR intervals are not evenly
+  spaced, so use the `timestamp` column for the beat times.
+- `StartTime` — `0`, the start of the recording itself.
+- `Columns` — `["timestamp", "cardiac"]`.
+- `TaskName`, `PhysioType`, and `Manufacturer` when known.
 
-- `SamplingFrequency` — populated with the mean beat rate
-  (Hz, computed as `1 / mean(RR_seconds)`) per the BIDS-spec
-  documented workaround for event-spaced cardiac data.
-- `StartTime` — recording start, in seconds relative to the run
-  start.
-- `Columns` — `["cardiac"]`.
+With *Include recording date, experimenter and notes* switched on, the
+sidecar also holds `RecordingStart` (date and time of the first beat,
+UTC), `Experimenter` and `TaskDescription`. Leave it off for data you
+share with others.
 
-**Recommended:**
+### Re-importing your own BIDS export
 
-- `Manufacturer` — original device vendor when known.
-- `RecordingDuration` — in seconds.
-- `RecordingType` — `"continuous"`.
-
-**Anonymize switch:**
-
-Ticking the *Anonymize* checkbox in the export dialog:
-
-- Shifts the `acq_date` field back by a configurable N days
-  (DSGVO / HIPAA-style date offset).
-- Strips the `experimenter` and `description` fields from the
-  sidecar.
-- Replaces participant-identifying free-text with the canonical
-  `sub-<id>` token only.
-
-For data-sharing in EU contexts, *Anonymize* is the recommended
-default.
-
-### Round-trip — re-importing your own BIDS export
-
-The same `.tsv.gz + .json` pair produced by *Tools → Export to
-BIDS-physio…* can be re-loaded via **File → Open recording…** and
-picking the `.tsv.gz`. The importer:
-
-1. Reads the JSON sidecar for sampling-frequency hints and
-   metadata.
-2. Treats the single column as the RR series (in ms).
-3. Reconstructs an internal annotation list with synthetic
-   `recording_start` / `recording_end` events if the sidecar
-   carries no event timing.
-
-This round-trip is verified by the inspector test suite — see
-`tests/inspector/test_bids_physio_round_trip.py`.
+Use **File → Open recording…** and pick the `.tsv.gz`, or
+**File → Open folder…** and pick the dataset folder. Beat times come from
+the `timestamp` column, so gaps in the recording survive. Without
+`RecordingStart` the date shown is that of the file.
 
 ---
 
@@ -101,24 +84,25 @@ This round-trip is verified by the inspector test suite — see
 The PRISM Studio framework expects HRV summary metrics rather than
 the full time-series. To export:
 
-1. Run an analysis (Single Participant or Repeating Section) so
-   metrics are computed.
-2. Open **Tools → Export to PRISM biometrics…**.
-3. Choose an output directory. RRational writes:
-   - A single-row `.tsv` with the canonical HRV columns
-     (`MeanNN`, `SDNN`, `RMSSD`, `pNN50`, `LF`, `HF`, `LF/HF`,
-     `SD1`, `SD2`, `SD1/SD2`).
-   - A matching `.json` sidecar with PRISM's three required
-     blocks:
-     - **Technical** — sampling, detector version, correction
-       flags.
-     - **Study** — participant ID, group, session, condition.
-     - **Metadata** — RRational version, export timestamp.
+1. Open **Tools → Export to PRISM biometrics…**.
+2. Choose the **section** to analyse, the participant, the session and
+   the task (suggested from the section name).
+3. Choose the dataset folder. RRational writes into
+   `sub-<pid>/[ses-<ses>/]biometrics/`:
+   - A single-row `.tsv` with `n_beats`, `duration_s`, `mean_hr_bpm`,
+     `mean_nn_ms`, `sdnn_ms`, `rmssd_ms`, `pnn50_pct`, `lf_ms2`,
+     `hf_ms2`, `lf_hf_ratio`, `sd1_ms` and `sd2_ms`.
+   - A matching `.json` sidecar with the blocks `Technical`, `Study` and
+     `Metadata` and a description of every column.
 
-The PRISM exporter is **summary-only** by design — the
-time-series itself stays in your project as `.rrational v2`. If
-you need the time-series in a PRISM workflow, use the BIDS-physio
-exporter alongside.
+The metrics are those of the Analysis tab for this section: beats in
+exclusion zones are left out, corrected values are used if *Use corrected
+RR values* is on, and the frequency method and windows are those set in the
+Analysis tab. `Study.Description` in the sidecar records these choices.
+
+To export several sections, repeat the export with a different task for
+each. The time-series itself is not part of the PRISM export; use the
+BIDS-physio export alongside.
 
 ---
 

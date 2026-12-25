@@ -14,13 +14,14 @@ Two output files per export::
     sub-<pid>[_ses-<ses>]_task-<task>_recording-cardiac_physio.json
 
 The TSV.GZ is a header-less, tab-separated, gzipped matrix with one
-sample per row and one column per channel. We export a single
-``cardiac`` channel containing the RR interval at each beat (in ms).
+sample per row and one column per channel. We export the time of each
+beat (``timestamp``, seconds since the first beat) and its RR interval
+(``cardiac``, in ms).
 The sample interval is variable (RR is event-spaced, not regularly
 sampled) so ``SamplingFrequency`` in the JSON sidecar is computed as
 ``len(rr) / total_duration_s`` — the closest constant-rate
-approximation the spec allows. ``StartTime`` is the wall-clock onset
-of the first beat in epoch seconds.
+approximation the spec allows. ``StartTime`` is 0, as BIDS counts it from
+the start of the recording; the date goes into ``RecordingStart``.
 
 The export is intentionally side-effect free apart from writing the
 two files; it does not touch QSettings, the recipe recorder, or the
@@ -32,6 +33,7 @@ from __future__ import annotations
 import gzip
 import json
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -39,6 +41,10 @@ import numpy as np
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from rrational.inspector.data_loader import InspectorData
+
+# Recordings without a device clock count from 0. Times before this (1973)
+# are such offsets, not dates.
+EARLIEST_DATE = 1e8
 
 
 # BIDS does not require a hardware sampling frequency for event-spaced
@@ -67,15 +73,26 @@ def _bids_basename(participant_id: str, task: str, session: str | None) -> str:
     return "_".join(parts)
 
 
+def _recording_start(data: "InspectorData", anonymize: dict | None) -> str | None:
+    """Date and time of the first beat (UTC), or None if it is left out."""
+    start = float(data.t_start)
+    if start < EARLIEST_DATE:  # seconds since the first beat, not a date
+        return None
+    if anonymize is not None:
+        if anonymize.get("daysback") is None:
+            return None
+        start -= float(anonymize["daysback"]) * 86400.0
+    return datetime.fromtimestamp(start, tz=timezone.utc).isoformat()
+
+
 def _sidecar_for(data: "InspectorData", *, anonymize: dict | None = None) -> dict:
     """Build the BIDS-physio JSON sidecar dict for ``data``.
 
     Cluster B6 — ``anonymize`` is a dict-shaped option matching
     ``mne_bids.write.write_raw_bids(anonymize={...})``. Recognised key:
 
-    * ``daysback`` (int) — number of days to shift ``StartTime``
-      backwards. Same offset applied to every recording in an export
-      keeps relative timings intact while removing the wall-clock anchor.
+    * ``daysback`` (int) — number of days to shift ``RecordingStart`` back.
+      Without it the date is left out.
 
     When ``anonymize`` is set, ``Experimenter`` and ``TaskDescription``
     are dropped so the sidecar contains no free-text PII either.
@@ -94,17 +111,13 @@ def _sidecar_for(data: "InspectorData", *, anonymize: dict | None = None) -> dic
     # must strip PII even when no daysback override is supplied.
     anonymizing = anonymize is not None
 
-    start_time = float(data.t_start)
-    if anonymizing:
-        daysback = anonymize.get("daysback")
-        if daysback is not None:
-            start_time -= float(daysback) * 86400.0
-
     sidecar = {
         # BIDS REQUIRED fields.
         "SamplingFrequency": round(mean_rate, 6),
-        "StartTime": start_time,
-        "Columns": ["cardiac"],
+        # Relative to the recording this file belongs to, here itself. BIDS does
+        # not allow a date here.
+        "StartTime": 0.0,
+        "Columns": ["timestamp", "cardiac"],
         # BIDS RECOMMENDED + the OPTIONAL but high-utility per-column
         # block. ``LongName`` surfaces in BIDS-aware UI labels; without
         # it, downstream tools fall back to the bare column name.
@@ -112,13 +125,23 @@ def _sidecar_for(data: "InspectorData", *, anonymize: dict | None = None) -> dic
         "cardiac": {
             "LongName": "RR interval",
             "Description": (
-                "RR interval (ms) between consecutive R peaks. Variable "
-                "sample interval — SamplingFrequency reports the mean "
-                "beat rate across the recording."
+                "RR interval (ms) stored with this beat, as recorded: without "
+                "artifact correction, and including beats in exclusion zones. "
+                "One row per beat, so the rows are not evenly spaced; "
+                "SamplingFrequency is the mean beat rate."
             ),
             "Units": "ms",
         },
+        "timestamp": {
+            "LongName": "Beat time",
+            "Description": "Time of the beat since the first beat.",
+            "Units": "s",
+            "Origin": "First beat of the recording",
+        },
     }
+    start = _recording_start(data, anonymize)
+    if start:
+        sidecar["RecordingStart"] = start
 
     if anonymizing:
         # Free-text PII dropped under anonymization. Manufacturer is
@@ -175,8 +198,8 @@ def export_bids_physio(
         or empty.
     anonymize
         Optional ``{"daysback": int}`` dict — Cluster B6. When set,
-        ``StartTime`` in the JSON sidecar is shifted back by the given
-        days and free-text PII fields (Experimenter / TaskDescription)
+        ``RecordingStart`` in the JSON sidecar is shifted back by the given
+        days (left out without ``daysback``) and free-text PII fields (Experimenter / TaskDescription)
         are dropped. Matches the ``mne_bids.write_raw_bids`` shape.
 
     Returns
@@ -216,17 +239,21 @@ def export_bids_physio(
     tsv_path = out_dir / f"{stem}.tsv.gz"
     json_path = out_dir / f"{stem}.json"
 
-    # TSV body: one column ("cardiac"), one row per finite RR interval.
-    # BIDS physio TSVs are header-less by spec — the column names live
-    # in the JSON sidecar's "Columns" array.
-    rr_finite = data.v[np.isfinite(data.v)]
-    rows = "\n".join(f"{val:.6f}" for val in rr_finite)
-    with gzip.open(tsv_path, "wt", encoding="utf-8", newline="\n") as f:
-        f.write(rows)
-        f.write("\n")
+    # One row per beat, without a header: the column names are in the sidecar.
+    finite = np.isfinite(data.v) & np.isfinite(data.t)
+    seconds = data.t[finite] - float(data.t_start)
+    rows = "".join(
+        f"{t:.3f}\t{rr:.6f}\n" for t, rr in zip(seconds, data.v[finite], strict=True)
+    )
+    # Neither the file name nor the time of the export belongs in the gzip
+    # header (the BIDS validator warns about both).
+    with tsv_path.open("wb") as raw:
+        with gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as f:
+            f.write(rows.encode("utf-8"))
 
+    sidecar = {"TaskName": task, **_sidecar_for(data, anonymize=anonymize)}
     json_path.write_text(
-        json.dumps(_sidecar_for(data, anonymize=anonymize), indent=2) + "\n",
+        json.dumps(sidecar, indent=2) + "\n",
         encoding="utf-8",
     )
     return BIDSExportPaths(tsv_gz=tsv_path, json=json_path)

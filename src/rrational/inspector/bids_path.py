@@ -90,14 +90,14 @@ class RRBIDSPath:
     def directory(self) -> Path:
         """Compose ``root / sub-<id> [/ ses-<ses>] / <datatype>``.
 
-        Datatype is hard-coded to ``physio`` because the inspector only
-        emits cardiac-physio recordings. Sub-and-session-only — task
+        Datatype is ``beh``: BIDS has no ``physio`` folder, and a recording
+        without EEG or MRI data belongs to the behavioural data. Sub-and-session-only — task
         and run live in the FILENAME, not the directory tree, per BIDS.
         """
         out = self.root / f"{_PREFIX['subject']}-{self.subject}"
         if self.session:
             out = out / f"{_PREFIX['session']}-{self.session}"
-        return out / "physio"
+        return out / "beh"
 
     def mkdir(self) -> Path:
         """Create :attr:`directory` (with parents) and return it."""

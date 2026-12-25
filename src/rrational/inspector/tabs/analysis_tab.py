@@ -234,12 +234,25 @@ def _slice_section(
     section = next((s for s in data.sections if s.name == section_name), None)
     if section is None:
         return None
+    return _select_beats(
+        data, section.t_start, section.t_end, exclusions, corrected_v=corrected_v
+    )
+
+
+def _select_beats(
+    data: "InspectorData",
+    t_start: float,
+    t_end: float,
+    exclusions: list[ExclusionZone] | None = None,
+    corrected_v: np.ndarray | None = None,
+) -> np.ndarray:
+    """RR (ms) values between two times, see :func:`_slice_section`."""
     values = (
         corrected_v
         if corrected_v is not None and len(corrected_v) == len(data.v)
         else data.v
     )
-    in_section = (data.t >= section.t_start) & (data.t <= section.t_end)
+    in_section = (data.t >= t_start) & (data.t <= t_end)
     finite = np.isfinite(values)
     mask = in_section & finite
     if exclusions:

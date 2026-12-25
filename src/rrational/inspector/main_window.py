@@ -1747,7 +1747,7 @@ class MainWindow(QMainWindow):
         # default file-picker shows them all without the user having to
         # switch filters.
         file_filter = (
-            "All RR files (*.rrational *.csv *.txt *.dat);;"
+            "All RR files (*.rrational *.csv *.txt *.dat *_physio.tsv.gz);;"
             "RRational v2.0 (*.rrational);;"
             "Polar / Empatica / Plain CSV (*.csv);;"
             "Kubios / Elite HRV / Plain text (*.txt *.dat);;"
@@ -1850,6 +1850,20 @@ class MainWindow(QMainWindow):
             return False
         return any(p.is_dir() and p.name.startswith("sub-") for p in folder.iterdir())
 
+    @staticmethod
+    def _is_rr_physio(path: Path) -> bool:
+        """True for a BIDS physio file with RR intervals (not a pulse or ECG)."""
+        import json
+
+        if not path.name.endswith("_recording-cardiac_physio.tsv.gz"):
+            return False
+        sidecar = path.with_name(path.name[: -len(".tsv.gz")] + ".json")
+        try:
+            cardiac = json.loads(sidecar.read_text(encoding="utf-8")).get("cardiac")
+        except (OSError, ValueError, AttributeError):
+            return False
+        return isinstance(cardiac, dict) and cardiac.get("LongName") == "RR interval"
+
     def _parse_participants_tsv(self, tsv_path: Path) -> list[dict]:
         """Return ordered list of dicts (one per row) from ``participants.tsv``."""
         import csv
@@ -1892,7 +1906,8 @@ class MainWindow(QMainWindow):
             recs = sorted(
                 p
                 for p in sub_dir.rglob("*")
-                if p.is_file() and p.suffix.lower() in recording_exts
+                if p.is_file()
+                and (p.suffix.lower() in recording_exts or self._is_rr_physio(p))
             )
             if not recs:
                 continue
@@ -2518,65 +2533,106 @@ class MainWindow(QMainWindow):
             return
         self._show_quality_triage(results)
 
+    def _default_export_pid(self, name: str) -> str:
+        """Participant label for an export: the ID in the file name.
+
+        The whole file name also holds the recording date, which does not
+        belong into files that are shared. Without an ID in it, the file name
+        is used, reduced to the characters BIDS allows.
+        """
+        import re
+
+        from rrational.inspector.tabs.data_tab import _read_id_pattern
+
+        stem = Path(name).stem
+        try:
+            match = re.search(_read_id_pattern(), stem)
+        except re.error:
+            match = None
+        if match:
+            stem = match.groupdict().get("participant") or match.group(0)
+        return "".join(c for c in stem if c.isascii() and c.isalnum()) or "001"
+
+    def _ask_export_folder(self, standard: str, file_name: str, folder: str, dlg):
+        """Ask where to write. Returns (dataset root, target folder) or None.
+
+        ``folder`` is the data type folder inside ``sub-*``.
+        """
+        from rrational.inspector.bids_dataset import find_dataset_root
+        from rrational.inspector.bids_path import RRBIDSPath
+
+        start = settings.read_setting("last_export_dir") or str(Path.home())
+        chosen = QFileDialog.getExistingDirectory(
+            self, f"Choose {standard} dataset folder", str(start)
+        )
+        if not chosen:
+            return None
+        root = find_dataset_root(Path(chosen))
+        subject = RRBIDSPath(dlg.participant_id(), root, session=dlg.session())
+        out_dir = subject.directory.parent / folder
+        target = out_dir / file_name
+        if target.exists():
+            answer = QMessageBox.question(
+                self,
+                f"{standard} export",
+                f"{file_name} already exists in this dataset. Replace it?",
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return None
+        settings.write_setting("last_export_dir", str(root))
+        return root, out_dir
+
+    def _dataset_title(self) -> str:
+        return self._project.project_path.name if self._project else "RRational export"
+
     def _on_bids_export_clicked(self) -> None:
         """Tools -> Export to BIDS-physio... — writes the active dataset."""
         if self._data is None:
             self.statusBar().showMessage("BIDS export: no active dataset.", 3000)
             return
+        from rrational.inspector.bids_dataset import ensure_dataset
+        from rrational.inspector.bids_export import _bids_basename, export_bids_physio
+        from rrational.inspector.bids_path import RRBIDSPath
+        from rrational.inspector.export_dialog import ExportLabelsDialog
+
         active_ds = self._datasets[self._active_idx]
-        # Default participant id = filename stem with non-alphanumerics
-        # stripped (BIDS rule); the user can override via the input box.
-        from pathlib import Path as _Path
-
-        default_pid = (
-            "".join(c for c in _Path(active_ds.name).stem if c.isalnum()) or "001"
+        dlg = ExportLabelsDialog(
+            "Export to BIDS-physio",
+            self._default_export_pid(active_ds.name),
+            self,
+            ask_personal=True,
         )
+        pid, task, session = dlg.participant_id(), dlg.task(), dlg.session()
         if self.test_mode:
-            participant_id = default_pid
-            task = "rest"
-            out_dir = _Path(getattr(self, "_test_bids_dir", _Path.cwd() / "_bids_test"))
+            root = Path(getattr(self, "_test_bids_dir", Path.cwd() / "_bids_test"))
+            out_dir = RRBIDSPath(pid, root, session=session).directory
         else:
-            from qtpy.QtWidgets import QFileDialog, QInputDialog
-
-            participant_id, ok = QInputDialog.getText(
-                self,
-                "BIDS participant id",
-                "BIDS sub-<pid> (alphanumeric only):",
-                text=default_pid,
-            )
-            if not ok or not participant_id:
+            if not dlg.exec():
                 return
-            task, ok = QInputDialog.getText(
-                self,
-                "BIDS task",
-                "BIDS task-<task> (alphanumeric only):",
-                text="rest",
-            )
-            if not ok or not task:
+            pid, task, session = dlg.participant_id(), dlg.task(), dlg.session()
+            file_name = _bids_basename(pid, task, session) + ".tsv.gz"
+            places = self._ask_export_folder("BIDS", file_name, "beh", dlg)
+            if places is None:
                 return
-            chosen = QFileDialog.getExistingDirectory(
-                self, "Choose BIDS output directory", str(_Path.home())
-            )
-            if not chosen:
-                return
-            out_dir = _Path(chosen)
+            root, out_dir = places
 
         try:
-            from rrational.inspector.bids_export import export_bids_physio
-
             paths = export_bids_physio(
                 self._data,
                 out_dir,
-                participant_id=participant_id,
+                participant_id=pid,
                 task=task,
+                session=session,
+                anonymize=None if dlg.include_personal() else {},
             )
+            ensure_dataset(root, pid, self._dataset_title())
         except (ValueError, OSError) as exc:
             self.statusBar().showMessage(f"BIDS export failed: {exc}", 6000)
             return
         self.statusBar().showMessage(
-            f"BIDS export: wrote {paths.tsv_gz.name} + sidecar to "
-            f"{paths.tsv_gz.parent}",
-            6000,
+            "BIDS export: wrote the RR values as recorded (no zones or "
+            f"corrections) to {paths.tsv_gz}",
+            10000,
         )
         self._latest_bids_paths = paths
 
@@ -2585,52 +2641,43 @@ class MainWindow(QMainWindow):
         if self._data is None:
             self.statusBar().showMessage("PRISM export: no active dataset.", 3000)
             return
-        active_ds = self._datasets[self._active_idx]
-        from pathlib import Path as _Path
-
-        default_pid = (
-            "".join(c for c in _Path(active_ds.name).stem if c.isalnum()) or "001"
+        from rrational.inspector.bids_dataset import (
+            ensure_dataset,
+            hide_from_bids_validator,
+        )
+        from rrational.inspector.bids_path import RRBIDSPath
+        from rrational.inspector.export_dialog import ExportLabelsDialog
+        from rrational.inspector.prism_export import (
+            DEFAULT_BIOMETRIC_KIND,
+            _prism_basename,
+            export_prism_biometrics,
         )
 
+        active_ds = self._datasets[self._active_idx]
+        dlg = ExportLabelsDialog(
+            "Export to PRISM biometrics",
+            self._default_export_pid(active_ds.name),
+            self,
+            sections=[s.name for s in self._data.sections],
+        )
+        pid, task, session = dlg.participant_id(), dlg.task(), dlg.session()
         if self.test_mode:
-            participant_id = default_pid
-            task = "rest"
-            out_dir = _Path(
-                getattr(self, "_test_prism_dir", _Path.cwd() / "_prism_test")
-            )
+            root = Path(getattr(self, "_test_prism_dir", Path.cwd() / "_prism_test"))
+            subject = RRBIDSPath(pid, root, session=session)
+            out_dir = subject.directory.parent / "biometrics"
         else:
-            from qtpy.QtWidgets import QFileDialog, QInputDialog
+            if not dlg.exec():
+                return
+            pid, task, session = dlg.participant_id(), dlg.task(), dlg.session()
+            stem = _prism_basename(pid, task, session, DEFAULT_BIOMETRIC_KIND)
+            places = self._ask_export_folder("PRISM", f"{stem}.tsv", "biometrics", dlg)
+            if places is None:
+                return
+            root, out_dir = places
 
-            participant_id, ok = QInputDialog.getText(
-                self,
-                "PRISM participant id",
-                "PRISM sub-<pid> (alphanumeric only):",
-                text=default_pid,
-            )
-            if not ok or not participant_id:
-                return
-            task, ok = QInputDialog.getText(
-                self,
-                "PRISM task",
-                "PRISM task-<task> (alphanumeric only):",
-                text="rest",
-            )
-            if not ok or not task:
-                return
-            chosen = QFileDialog.getExistingDirectory(
-                self, "Choose PRISM output directory", str(_Path.home())
-            )
-            if not chosen:
-                return
-            out_dir = _Path(chosen)
-
-        # Compute HRV summary metrics from the active dataset's RR series.
-        # We use the same hrv_compute pipeline the AnalysisTab Single mode
-        # drives so PRISM and the on-screen metrics stay numerically
-        # consistent. Any exception is surfaced to the status bar — never
-        # silently dropped.
+        # Any exception is surfaced to the status bar — never silently dropped.
         try:
-            metrics = self._compute_hrv_summary_for_prism()
+            metrics, description = self._compute_hrv_summary_for_prism(dlg.section())
         except Exception as exc:  # noqa: BLE001
             self.statusBar().showMessage(
                 f"PRISM export: HRV compute failed: {exc}", 6000
@@ -2638,68 +2685,89 @@ class MainWindow(QMainWindow):
             return
 
         try:
-            from rrational.inspector.prism_export import export_prism_biometrics
-
             paths = export_prism_biometrics(
                 metrics,
                 out_dir,
-                participant_id=participant_id,
+                participant_id=pid,
                 task=task,
+                session=session,
                 data=self._data,
+                description=description,
             )
+            ensure_dataset(root, pid, self._dataset_title())
+            hide_from_bids_validator(root, "**/biometrics")
         except (ValueError, OSError) as exc:
             self.statusBar().showMessage(f"PRISM export failed: {exc}", 6000)
             return
         self.statusBar().showMessage(
-            f"PRISM export: wrote {paths.tsv.name} + sidecar to {paths.tsv.parent}",
+            f"PRISM export: wrote {paths.tsv.name} + sidecar to {out_dir}",
             6000,
         )
         self._latest_prism_paths = paths
 
-    def _compute_hrv_summary_for_prism(self) -> dict:
-        """Compute the per-recording HRV metrics for a PRISM export.
+    def _compute_hrv_summary_for_prism(self, section: str | None) -> tuple[dict, str]:
+        """HRV metrics of one section, and a sentence on how they came about.
 
-        Pulls finite RR-ms values out of the active dataset, runs them
-        through ``rrational.analysis.hrv_compute.calculate_hrv_metrics``
-        in single-segment mode, and returns the dict the PRISM exporter
-        expects (column-name -> value). Time-domain + frequency-domain +
-        Poincare metrics are all populated when sufficient data is
-        present; sparse recordings get sensible NaN-fallbacks via the
-        underlying compute.
+        Uses the same beats and settings as the Analysis tab (zones left out,
+        corrected values if switched on, its frequency method and windows), so
+        both show the same numbers. Without a section, the whole recording.
         """
-        import numpy as _np
+        import math
 
         from rrational.analysis.hrv_compute import calculate_hrv_metrics
+        from rrational.inspector.tabs.analysis_tab import (
+            _active_exclusion_zones,
+            _corrected_for,
+            _select_beats,
+            _slice_section,
+        )
 
-        rr = self._data.v[_np.isfinite(self._data.v)].astype(float)
-        n_beats = int(rr.size)
-        duration_s = float(self._data.t_end - self._data.t_start)
-        if n_beats == 0:
-            return {"n_beats": 0, "duration_s": duration_s}
+        ds = self._datasets[self._active_idx]
+        zones = _active_exclusion_zones(self)
+        corrected = _corrected_for(ds)
+        if section is None:
+            rr = _select_beats(
+                self._data, -math.inf, math.inf, exclusions=zones, corrected_v=corrected
+            )
+        else:
+            rr = _slice_section(
+                self._data, section, exclusions=zones, corrected_v=corrected
+            )
+        if rr is None or len(rr) == 0:
+            raise ValueError("no beats left in this section")
 
-        results, _stds, _n = calculate_hrv_metrics(rr, use_windows=False)
-
-        # calculate_hrv_metrics returns keys MeanNN / SDNN / RMSSD /
-        # pNN50 / MeanHR / LF / HF / LF_HF / SD1 / SD2 — map them to the
-        # PRISM exporter's canonical column names.
-        def _g(k):
-            v = results.get(k)
-            return None if v is None or (isinstance(v, float) and _np.isnan(v)) else v
-
-        return {
-            "n_beats": n_beats,
-            "duration_s": round(duration_s, 3),
-            "mean_hr_bpm": _g("MeanHR"),
-            "mean_nn_ms": _g("MeanNN"),
-            "sdnn_ms": _g("SDNN"),
-            "rmssd_ms": _g("RMSSD"),
-            "pnn50_pct": _g("pNN50"),
-            "lf_ms2": _g("LF"),
-            "hf_ms2": _g("HF"),
-            "lf_hf_ratio": _g("LF_HF"),
-            "sd1_ms": _g("SD1"),
-            "sd2_ms": _g("SD2"),
+        columns = {
+            "mean_hr_bpm": "MeanHR",
+            "mean_nn_ms": "MeanNN",
+            "sdnn_ms": "SDNN",
+            "rmssd_ms": "RMSSD",
+            "pnn50_pct": "pNN50",
+            "lf_ms2": "LF",
+            "hf_ms2": "HF",
+            "lf_hf_ratio": "LF_HF",
+            "sd1_ms": "SD1",
+            "sd2_ms": "SD2",
         }
+        kwargs = self._analysis_tab._settings_bar.compute_kwargs(rr)
+        kwargs["selected_metrics"] = list(columns.values())
+        results = {}
+        if len(rr) >= 10:  # the same minimum as in the Analysis tab
+            results, _stds, _n = calculate_hrv_metrics(rr.tolist(), **kwargs)
+
+        metrics = {
+            "n_beats": int(len(rr)),
+            "duration_s": round(float(rr.sum()) / 1000.0, 3),
+            **{column: results.get(name) for column, name in columns.items()},
+        }
+        where = f"section '{section}'" if section else "the whole recording"
+        description = (
+            f"HRV summary metrics of {where}, computed from the RR intervals. "
+            f"{len(zones)} exclusion zone(s) in the recording; their beats are left "
+            f"out. Artifact correction: {'on' if corrected is not None else 'off'}. "
+            f"Frequency method: {kwargs['freq_method']}. "
+            f"Overlapping windows: {'on' if kwargs['use_windows'] else 'off'}."
+        )
+        return metrics, description
 
     def _on_quality_triage_clicked(self) -> None:
         """Tools → Quality triage. Recomputes grades WITHOUT exporting."""

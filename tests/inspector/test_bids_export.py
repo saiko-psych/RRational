@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gzip
 import json
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -71,7 +72,9 @@ def test_sidecar_has_required_fields(tmp_path: Path):
     assert "SamplingFrequency" in sidecar
     assert sidecar["SamplingFrequency"] > 0
     assert "StartTime" in sidecar
-    assert sidecar["Columns"] == ["cardiac"]
+    assert sidecar["Columns"] == ["timestamp", "cardiac"]
+    # Relative to the recording; a date is not allowed here.
+    assert sidecar["StartTime"] == 0.0
     assert sidecar["cardiac"]["Units"] == "ms"
 
 
@@ -99,7 +102,7 @@ def test_sidecar_includes_optional_fields_when_set(tmp_path: Path):
     assert sidecar["PowerLineFrequency"] == 50.0
 
 
-def test_tsv_gz_is_one_column_one_row_per_beat(tmp_path: Path):
+def test_tsv_gz_has_time_and_rr_of_every_beat(tmp_path: Path):
     from rrational.inspector.bids_export import export_bids_physio
 
     data = _make_data()
@@ -107,9 +110,10 @@ def test_tsv_gz_is_one_column_one_row_per_beat(tmp_path: Path):
     with gzip.open(paths.tsv_gz, "rt", encoding="utf-8") as f:
         rows = [line.rstrip() for line in f if line.strip()]
     assert len(rows) == int(np.isfinite(data.v).sum())
-    # Header-less; first row is a plain float.
-    assert "\t" not in rows[0]
-    float(rows[0])
+    # Header-less; time since the first beat, then the RR interval.
+    values = np.array([[float(x) for x in row.split("\t")] for row in rows])
+    assert np.allclose(values[:, 0], data.t - data.t[0], atol=1e-3)
+    assert np.allclose(values[:, 1], data.v, atol=1e-5)
 
 
 def test_participant_id_must_be_alphanumeric(tmp_path: Path):
@@ -175,7 +179,7 @@ def test_out_dir_is_created_when_missing(tmp_path: Path):
 # ---------------------------------------------------------------------
 # Cluster B6 — anonymize={"daysback": N}
 # ---------------------------------------------------------------------
-def test_anonymize_shifts_starttime_back(tmp_path: Path):
+def test_anonymize_shifts_the_recording_date_back(tmp_path: Path):
     from rrational.inspector.bids_export import export_bids_physio
 
     data = _make_data()
@@ -191,8 +195,8 @@ def test_anonymize_shifts_starttime_back(tmp_path: Path):
     )
     plain = json.loads(paths_plain.json.read_text())
     anon = json.loads(paths_anon.json.read_text())
-    # 365 days in seconds.
-    assert plain["StartTime"] - anon["StartTime"] == pytest.approx(365 * 86400.0)
+    dates = [datetime.fromisoformat(d["RecordingStart"]) for d in (plain, anon)]
+    assert dates[0] - dates[1] == timedelta(days=365)
 
 
 def test_anonymize_drops_freetext_pii(tmp_path: Path):
@@ -214,7 +218,7 @@ def test_anonymize_drops_freetext_pii(tmp_path: Path):
     assert sidecar.get("Manufacturer") == "Polar H10"
 
 
-def test_anonymize_without_daysback_only_strips_pii(tmp_path: Path):
+def test_anonymize_without_daysback_leaves_the_date_out(tmp_path: Path):
     from rrational.inspector.bids_export import export_bids_physio
 
     data = _make_data(experimenter="Dr. Smith")
@@ -226,7 +230,7 @@ def test_anonymize_without_daysback_only_strips_pii(tmp_path: Path):
         anonymize={},
     )
     sidecar = json.loads(paths.json.read_text())
-    # Daysback omitted → StartTime unchanged from the raw data anchor.
-    assert sidecar["StartTime"] == pytest.approx(float(data.t_start))
+    assert "RecordingStart" not in sidecar
+    assert str(int(data.t_start)) not in paths.json.read_text()
     # PII still stripped even without a daysback override.
     assert "Experimenter" not in sidecar

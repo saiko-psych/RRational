@@ -273,10 +273,10 @@ def _parse_bids_physio(path: Path) -> tuple[list[RRInterval], dict]:
     The TSV is header-less, one column (``cardiac``) of RR intervals in
     ms (RRational's BIDS export keeps that shape, and the BIDS spec
     leaves column ordering / count to the sidecar's ``Columns`` array
-    so we honour it). The sidecar's ``StartTime`` becomes the recording
-    epoch anchor; subsequent beat timestamps are reconstructed by
-    cumulative RR sum because BIDS physio for event-spaced data does
-    not carry per-beat times.
+    so we honour it). Beat times come from the
+    ``timestamp`` column; files without one (older RRational exports) get
+    the cumulative RR sum. ``RecordingStart`` is the date of the first beat,
+    which older exports stored in ``StartTime``.
     """
     import gzip
     import json
@@ -297,11 +297,22 @@ def _parse_bids_physio(path: Path) -> tuple[list[RRInterval], dict]:
         # No explicit cardiac column — fall back to column 0.
         cardiac_idx = 0
 
+    seconds_idx = None
+    if "timestamp" in columns:
+        meta = sidecar.get("timestamp")
+        if isinstance(meta, dict) and meta.get("Units") == "s":
+            seconds_idx = columns.index("timestamp")
+
     intervals: list[RRInterval] = []
     elapsed = 0
-    start_time = sidecar.get("StartTime")
     base_ts = None
-    if isinstance(start_time, (int, float)):
+    start_time = sidecar.get("StartTime")
+    if sidecar.get("RecordingStart"):
+        try:
+            base_ts = datetime.fromisoformat(sidecar["RecordingStart"])
+        except (TypeError, ValueError):
+            base_ts = None
+    elif isinstance(start_time, (int, float)) and start_time >= 1e8:
         base_ts = datetime.fromtimestamp(float(start_time), tz=timezone.utc)
 
     with gzip.open(path, "rt", encoding="utf-8") as f:
@@ -314,7 +325,9 @@ def _parse_bids_physio(path: Path) -> tuple[list[RRInterval], dict]:
                 continue
             try:
                 rr_ms = int(round(float(parts[cardiac_idx])))
-            except ValueError:
+                if seconds_idx is not None:
+                    elapsed = int(round(float(parts[seconds_idx]) * 1000))
+            except (IndexError, ValueError):
                 continue
             ts = (
                 datetime.fromtimestamp(
