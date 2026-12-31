@@ -1,8 +1,8 @@
 # RRational Validation Summary
 
-**Last update**: 2026-06-03 · **RRational version**: 0.9.3
+**Last update**: 2026-12-31 · **RRational version**: 0.9.3
 
-This page documents the scientific validity of the HRV pipeline in RRational. It combines (a) the **published basis of NeuroKit2** (the underlying engine), (b) an **independent cross-validation against Kubios HRV Scientific**, and (c) **guideline conformance** (Task Force 1996 / Quigley 2024).
+This page documents the scientific validity of the HRV pipeline in RRational. It combines (a) the **published basis of NeuroKit2** (the underlying engine), (b) a **cross-validation against Kubios HRV Scientific** on our own recordings, (c) a **comparison with values published by others** for open data, and (d) **guideline conformance** (Task Force 1996 / Quigley 2024).
 
 ---
 
@@ -68,16 +68,15 @@ Agreement on four cleanly matched segments (rest_pre, B11_SB, B9_SB, B12_U), exp
 | **HF** (ms²) | 2.7% | 4.4% | excellent |
 | **LF** (ms²) | 5.4% | 8.9% | good |
 | **LF/HF** | 5.8% | 12.1% | good |
-| **SDNN** | see note | 30–50% (by design) | not directly comparable |
+| **SDNN** | see note | 30–50% | not comparable with detrending in Kubios |
 
-### SDNN: why the two tools differ by design
+### SDNN: it depends on the detrending setting in Kubios
 
-The SDNN row above is *expected* to differ and is **not an error** — the two tools compute SDNN on different signals:
+RRational's SDNN is the standard deviation of the NN intervals after artifact correction, the **Task Force (1996)** definition. No trend is removed.
 
-- **RRational's SDNN** (the value RRational reports) is the standard deviation of the **raw NN intervals** after artifact correction. This is the **Task Force (1996)** definition and is the internationally cited reference standard.
-- **Kubios's SDNN** is computed on a **detrended, interpolated signal** (a proprietary variant). Detrending removes low-frequency variance, which lowers SDNN by roughly 30–50%.
+In the exports used here, Kubios gave an SDNN 30–50% lower, which fits a series detrended with Smoothness Priors: detrending removes slow variance. This is **not a fixed property of Kubios**. In the published Kubios values of Cilhoroz et al. (2020), SDNN is exactly the standard deviation of the undetrended intervals and matches RRational (see [section 3](#3-comparison-with-published-values)).
 
-Both quantities are internally valid, but they measure differently defined things and must not be compared directly. **For guideline-conformant reporting, use RRational's Task-Force SDNN.** Only fall back to a Kubios-style detrended SDNN when the explicit goal is to reproduce Kubios output. Always state which definition was used.
+Before comparing SDNN, check the detrending setting of the Kubios export, and state in the paper which definition was used.
 
 ### Caveat: pNN50 is unstable by design
 
@@ -120,13 +119,54 @@ Inter-tool HRV agreement is known to be imperfect in the literature, especially 
 
 **Conclusion**: With frequency-domain differences below 10% across matched segments, RRational's Kubios-aligned mode sits at the favourable end of the inter-tool agreement reported in the open-source HRV literature.
 
-### Limitations
+### Limitations of this comparison
 
-This is a **proof-of-concept cross-validation on 5 participants**, not a formal multi-cohort validation study. Segment selection was limited to cleanly matched recordings, and the comparison was performed against a single reference tool (Kubios v4.3.0). The numbers above should be read as evidence of pipeline equivalence under Kubios-aligned settings, not as population-level validity claims.
+This is a **proof-of-concept cross-validation on 5 participants**, not a formal multi-cohort validation study. Segment selection was limited to cleanly matched recordings, and the comparison was performed against a single reference tool (Kubios v4.3.0). The numbers above should be read as evidence of pipeline equivalence under Kubios-aligned settings, not as population-level validity claims. The comparison was made before several fixes to the Kubios-aligned spectrum in v0.9.3 and has not been repeated since.
 
 ---
 
-## 3. Guideline conformance
+## 3. Comparison with published values
+
+Here others computed the reference values and published them together with the RR intervals. Excerpts and their licences are in [`tests/fixtures/published`](https://github.com/saiko-psych/RRational/tree/main/tests/fixtures/published); `tests/analysis/test_published_values.py` checks them on every run.
+
+| Data | Computed with | Compared |
+|---|---|---|
+| Cilhoroz et al. (2020), 24 adults with hypertension, about 5 min each | Kubios HRV Premium 3.2 | 84 series |
+| Paced and free breathing, [Zenodo 23820925](https://doi.org/10.5281/zenodo.23820925) | not stated in the data dictionary | 2080 segments of 2 min |
+| PhysioNet Cardiovascular Signal Toolbox, 3 demo recordings | the toolbox | 353 windows of 5 min |
+
+### Time domain
+
+Largest relative difference (Kubios, breathing data) or 95th percentile (PhysioNet):
+
+| Metric | Kubios study | Breathing data | PhysioNet toolbox |
+|---|---|---|---|
+| SDNN | 0.03% | < 0.001% | < 0.05% |
+| RMSSD | 0.05% | < 0.001% | < 0.05% |
+| SD1 / SD2 | – | – | < 0.05% / 0.4% |
+
+All 2080 breathing segments were checked with the formulas, 104 of them through RRational itself. pNN50 agrees up to the choice of the denominator (number of beats or of differences). Sample entropy agrees with the PhysioNet toolbox within 0.3% (median) when its tolerance (0.15 SD) is used; RRational uses 0.2 SD. The sample entropy column of the Kubios study differs by 17% (median) from the textbook formula, which RRational matches. We could not explain this.
+
+The Kubios study lists all beats without borders between participants. We reconstructed them from the published RMSSD and pNN50, so only SDNN and the spectrum are independent checks there.
+
+### Frequency domain
+
+LF and HF depend on the spectral method, so absolute values from different methods should not be compared:
+
+- **Kubios study.** Median deviation of RRational (58 series with at least 300 beats): LF/HF 13% (`neurokit`) and 19% (`kubios`), LF 11% and 29%. The published values are not Welch values: an autoregressive spectrum of order 16 without detrending reproduces LF/HF with a median deviation of 0.2% (82 of 84 series within 10% for LF and HF). The paper itself says "fast Fourier transformation".
+- **PhysioNet toolbox.** It uses the Lomb-Scargle periodogram. LF/HF deviates by 14% (`neurokit`) and 20% (`kubios`); a Lomb-Scargle periodogram reproduces it within 0.04%.
+
+RRational has no autoregressive or Lomb-Scargle spectrum. The order of the participants is preserved: rank correlations with the Kubios study are above 0.9 for LF, HF and LF/HF.
+
+### Artifact correction
+
+The Kubios study also holds the uncorrected wrist-sensor series next to a simultaneous ECG (16 participants with both). In recordings that were already within 3% of the ECG, Kubios' automatic correction kept RMSSD within 2% of it. RRational's correction also flagged normal beats there and lowered RMSSD by up to 24%. With real artifacts, both corrections removed most of the error, but neither all of it. **Check the flagged beats before accepting a correction.**
+
+> **Cilhoroz, B., Giles, D., Zaleski, A., Taylor, B., Fernhall, B., & Pescatello, L. (2020).** *Validation of the Polar V800 heart rate monitor and comparison of artifact correction methods among adults with hypertension.* *PLoS ONE, 15*(10), e0240220. DOI: [10.1371/journal.pone.0240220](https://doi.org/10.1371/journal.pone.0240220)
+
+---
+
+## 4. Guideline conformance
 
 RRational implements recommendations from:
 
@@ -176,17 +216,17 @@ Implemented in Kubios-compatible mode (`freq_method="kubios"`): an exact banded 
 
 ---
 
-## 4. One-page summary for students
+## 5. One-page summary for students
 
 RRational is scientifically valid because:
 
 1. **Engine**: It uses NeuroKit2, a peer-reviewed, widely cited standard library.
-2. **Cross-validation**: An independent comparison with Kubios HRV Scientific (5 participants, Kubios-aligned settings) shows agreement of \|Δ\| ≤ 6% for MeanNN/RMSSD/HF and \|Δ\| ≤ 9% for LF — at the favourable end of published open-source tool comparisons.
+2. **Cross-validation**: An independent comparison with Kubios HRV Scientific (5 participants, Kubios-aligned settings) shows agreement of \|Δ\| ≤ 6% for MeanNN/RMSSD/HF and \|Δ\| ≤ 9% for LF — at the favourable end of published open-source tool comparisons. Time-domain metrics also match values published by others.
 3. **Guideline-conformant**: All calculations follow Task Force 1996, Quigley 2024, and Lipponen/Tarvainen 2019.
 4. **Transparent pipeline**: Every `.rrational` file records the artifact correction, quality grade, and detection method used.
 5. **Optional Kubios mode**: If a publication requires direct comparison with Kubios values, enable `freq_method="kubios"`.
 
-For the SDNN and pNN50 differences in your own validation, see the [SDNN](#sdnn-why-the-two-tools-differ-by-design) and [pNN50](#caveat-pnn50-is-unstable-by-design) notes above and the [Kubios Compatibility Guide](../user-guide/kubios-compatibility.md).
+For the SDNN and pNN50 differences in your own validation, see the [SDNN](#sdnn-it-depends-on-the-detrending-setting-in-kubios) and [pNN50](#caveat-pnn50-is-unstable-by-design) notes above and the [Kubios Compatibility Guide](../user-guide/kubios-compatibility.md).
 
 ---
 

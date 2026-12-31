@@ -40,6 +40,10 @@ KUBIOS_BAND_VLF = (0.0033, 0.04)
 KUBIOS_BAND_LF = (0.04, 0.15)
 KUBIOS_BAND_HF = (0.15, 0.40)
 
+# Time-based windows shorter than this fraction of the window length (the
+# trailing remainder of a section) are not averaged with full windows.
+PARTIAL_WINDOW_MIN_FRACTION = 0.9
+
 
 def _warn_time_domain_underpowered(
     min_beats: int, n_under: int, n_total: int = 1
@@ -387,10 +391,28 @@ def calculate_hrv_metrics(
 
         nn_array = np.asarray(nn_ms_list, dtype=np.float64)
         segs = generate_segments(nn_array, window_s=window_s, overlap_pct=overlap_pct)
+        # SDNN and spectral power depend on the duration (Task Force 1996), so
+        # the short remainder at the end is not averaged with full windows. If
+        # no full window fits, the whole section is analysed instead (below).
+        min_duration_s = PARTIAL_WINDOW_MIN_FRACTION * float(window_s)
+        n_partial = 0
         for seg in segs:
+            if seg.duration_s < min_duration_s:
+                n_partial += 1
+                continue
             sliced = nn_array[seg.beat_start : seg.beat_end]
             if len(sliced) >= 30:
                 window_slices.append(sliced.tolist())
+        if n_partial:
+            import logging
+
+            logging.getLogger("rrational.analysis.hrv_compute").info(
+                "Skipped %d partial window(s) shorter than %.0f%% of the %.0f s "
+                "window (not comparable with full windows).",
+                n_partial,
+                PARTIAL_WINDOW_MIN_FRACTION * 100,
+                float(window_s),
+            )
 
     else:
         min_beats = min(window_beats, len(nn_ms_list))
