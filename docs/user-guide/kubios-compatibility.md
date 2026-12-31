@@ -87,7 +87,7 @@ HRV in both tools with matching settings. Expected agreement (from our
 | HF (ms²) | < 5% |
 | LF (ms²) | < 10% |
 | LF/HF | < 10% |
-| **SDNN** | **30–60% higher in RRational** (by design — see below) |
+| **SDNN** | equal without detrending in Kubios, otherwise much higher in RRational (see below) |
 
 ## The pNN50 difference (important!)
 
@@ -129,18 +129,14 @@ makes it fragile.
 
 ## The SDNN difference (important!)
 
-You **will** see a noticeable SDNN difference between Kubios and RRational.
-This is **not a bug** — it's two different definitions:
+Whether SDNN agrees depends on the detrending setting of the Kubios export:
 
-- **RRational SDNN**: Standard deviation of raw NN intervals after artifact
-  correction. This is the **Task Force 1996 definition** and matches every
-  textbook formula.
-- **Kubios SDNN**: Standard deviation of the **detrended interpolated signal**
-  (after Smoothness Priors λ=500 detrending applied to 4 Hz resampled RR).
-  This is a Kubios-proprietary variant.
-
-The Kubios SDNN is **typically 30–60% lower** than the standard SDNN, because
-detrending removes low-frequency variance.
+- **RRational**: standard deviation of the NN intervals after artifact
+  correction, no detrending (Task Force 1996 definition).
+- **Kubios without detrending**: the same. Published Kubios values match
+  RRational within 0.03% ([Validation](../science/validation.md)).
+- **Kubios with Smoothness Priors detrending**: 30–50% lower in our own
+  comparison, because detrending removes slow variance.
 
 **Recommendation for papers**: Always state which SDNN definition you used.
 RRational reports the international standard (Task Force 1996). If you need
