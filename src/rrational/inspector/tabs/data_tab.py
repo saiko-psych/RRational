@@ -490,6 +490,10 @@ class DataTab(InspectorTab):
                 "cleaning_sudden_change_pct", _CLEANING_DEFAULT_SUDDEN_PCT
             )
         )
+        self._cleaning_sudden_spin.setToolTip(
+            "Beats that differ from the previous beat by more than this are left "
+            "out of the summary table. 100 % = disabled."
+        )
         form.addRow("Sudden change:", self._cleaning_sudden_spin)
 
         # Participant ID picker: combo with human-readable preset names.
