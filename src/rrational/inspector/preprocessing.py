@@ -1,7 +1,7 @@
 """Artifact detection + R-peak correction wrapper for the inspector.
 
 Thin facade over ``rrational.cleaning.quality.detect_artifacts_fixpeaks``
-(NeuroKit2's Kubios algorithm). The cleaning module already does the
+(Lipponen & Tarvainen 2019). The cleaning module already does the
 science; this layer just packages the result into something the
 inspector's UI can consume — most importantly, the **time-domain
 indices** of each artifact (so the plot can drop an ``ArtifactMarker``
@@ -138,7 +138,7 @@ def correct_beats(v: np.ndarray, indices, t: np.ndarray | None = None) -> np.nda
 
 
 def detect_artifacts(v: np.ndarray, t: np.ndarray | None = None) -> PreprocessingResult:
-    """Run NK2's Kubios fixpeaks on the RR-ms array ``v``.
+    """Run the Lipponen & Tarvainen (2019) detection on the RR-ms array ``v``.
 
     Each segment between two gaps is checked on its own, so the jump from one
     side of a gap to the other is no artifact and does not change the adaptive

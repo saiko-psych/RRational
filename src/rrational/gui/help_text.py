@@ -241,7 +241,7 @@ on the source (HRV Logger vs VNS Analyse).
 - Warning shows count and total time of flagged intervals
 
 #### Plot Options
-- **Show artifacts (NeuroKit2)**: Detect ectopic/missed/extra beats using Kubios algorithm
+- **Show artifacts**: Detect ectopic/missed/extra beats using Kubios algorithm
 - **Show variability segments**: Detect high-variance regions (potential movement artifacts)
 - **Show time gaps**: Highlight recording interruptions (HRV Logger only)
 - **Show condition sections**: Display defined repeating condition boundaries
@@ -268,7 +268,7 @@ When you click "Analyze HRV", the following steps occur:
 
 4. **Artifact Correction** (Optional)
    - Enable "Apply artifact correction" checkbox
-   - Uses NeuroKit2's Kubios algorithm to detect and correct:
+   - Uses the Lipponen & Tarvainen (2019) algorithm to detect and correct:
      - **Ectopic beats**: Premature/delayed contractions
      - **Missed beats**: Undetected R-peaks
      - **Extra beats**: False positive detections
@@ -286,13 +286,13 @@ When you click "Analyze HRV", the following steps occur:
 1. **Import**: Use "Raw" values (unless you trust VNS's correction)
 2. **Review**: Check participant plot - RED intervals are flagged
 3. **Adjust thresholds**: If too many flagged, adjust Min/Max RR in Import Settings
-4. **Enable artifact detection**: Check "Show artifacts (NeuroKit2)" to see Kubios results
+4. **Enable artifact detection**: Check "Show artifacts" to see Kubios results
 5. **Analyze**: Enable "Apply artifact correction" for HRV analysis
 
 #### For HRV Logger Data:
 1. **Import**: Data loaded as-is
 2. **Review**: Check for gaps (gray shaded regions) - may indicate Bluetooth issues
-3. **Enable artifact detection**: Check "Show artifacts (NeuroKit2)"
+3. **Enable artifact detection**: Check "Show artifacts"
 4. **Define sections**: Avoid sections that span gaps
 5. **Analyze**: Enable "Apply artifact correction" if artifacts detected
 
@@ -303,7 +303,7 @@ When you click "Analyze HRV", the following steps occur:
 A segment may be **invalid** or **questionable** if:
 
 1. **High artifact count** (>5% flagged intervals)
-   - Check with "Show artifacts (NeuroKit2)" option
+   - Check with "Show artifacts" option
    - Consider excluding segment or using artifact correction
 
 2. **Contains gaps** (HRV Logger only)
@@ -367,7 +367,7 @@ Based on current research and guidelines:
 This app follows scientific best practices:
 
 **Implemented:**
-- NeuroKit2 Kubios algorithm for artifact detection/correction
+- Lipponen & Tarvainen (2019) algorithm for artifact detection/correction
 - Threshold-based detection (Malik method) for long recordings
 - Visual display of flagged/artifact intervals
 - Signal Inspection mode for beat-level review
@@ -399,7 +399,7 @@ These thresholds filter RR intervals before analysis:
 | **Sudden Change** | 100% (disabled) | Would flag beats that change >X% from previous |
 
 > **Note**: Sudden change is disabled by default because normal heart rate
-> variability can exceed 20% between beats. Use NeuroKit2 artifact correction
+> variability can exceed 20% between beats. Use the artifact correction
 > instead for proper artifact detection.
 
 For **VNS data**: Thresholds flag intervals (shown in RED) but keep them for
@@ -422,7 +422,7 @@ RRational provides multiple artifact detection methods:
 | **Lipponen 2019** | State-of-the-art beat classification algorithm | Standard recordings (<10 min), most accurate detection |
 | **Lipponen 2019 (segmented)** | Same algorithm, processes in ~5-min chunks | Long recordings (>10 min) - better sensitivity across time |
 
-> **Note**: This is the same algorithm that NeuroKit2 calls "Kubios". We use the scientific name
+> **Note**: This is the method that NeuroKit2 and Kubios call "Kubios". We use the scientific name
 > (Lipponen & Tarvainen, 2019) for clarity and proper attribution.
 
 #### Which Method Should I Use?
@@ -449,9 +449,9 @@ on each segment. Segments are always time-based, not beat-based. This provides:
 | Type | Description | How Corrected |
 |------|-------------|---------------|
 | **Ectopic** | Premature/delayed beat (PVC, PAC) | Interpolated from neighbors |
-| **Missed** | Undetected R-peak | Interval split |
-| **Extra** | False positive detection | Beat removed |
-| **Long/Short** | Physiologically implausible | Interpolated |
+| **Missed** | Undetected R-peak | Interpolated from neighbors |
+| **Extra** | False positive detection | Interpolated from neighbors |
+| **Long/Short** | One interval at least 20 % off | Interpolated from neighbors |
 
 #### Threshold Method:
 - Simple: flags beats where `RR[i] / RR[i-1]` differs by > threshold %

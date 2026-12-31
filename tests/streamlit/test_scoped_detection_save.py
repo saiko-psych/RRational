@@ -7,7 +7,6 @@ correction flags by the scope offset.
 
 from __future__ import annotations
 
-import shutil
 import sys
 from pathlib import Path
 
@@ -21,7 +20,6 @@ from rrational.gui import persistence  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
 APP_PATH = REPO / "src" / "rrational" / "gui" / "app.py"
-DEMO = REPO / "data" / "demo" / "hrv_logger"
 T = 180.0
 
 
@@ -29,8 +27,8 @@ def _by_key(widgets, prefix):
     return next(w for w in widgets if (w.key or "").startswith(prefix))
 
 
-def test_section_save_contains_only_the_section(tmp_path, monkeypatch):
-    shutil.copytree(DEMO, tmp_path / "raw")
+def test_section_save_contains_only_the_section(tmp_path, monkeypatch, copy_demo):
+    copy_demo(tmp_path / "raw")
     monkeypatch.setattr(persistence, "PARTICIPANT_EVENTS_FILE", tmp_path / "pe.yml")
     monkeypatch.setattr(sys, "argv", ["app.py", "--test-mode"])
 

@@ -6,6 +6,7 @@ Pure algorithms — no Streamlit dependency.
 from __future__ import annotations
 
 import numpy as np
+import pandas as pd
 
 
 def _get_neurokit():
@@ -208,31 +209,132 @@ def detect_time_gaps(
         return empty
 
 
-def fixpeaks_input(rr_values, following=()) -> np.ndarray:
-    """Peak positions (ms) for NeuroKit2's ``signal_fixpeaks``.
+# Lipponen & Tarvainen (2019), J Med Eng Technol 43(3), 173-181
+_LT_ALPHA = 5.2
+_LT_C1 = 0.13
+_LT_C2 = 0.17
+_LT_WINDOW = 91
+_LT_MEDIAN = 11
+# Lower limit of both thresholds. Devices with 128 Hz store RR in steps of
+# 8 ms; with a low HRV the quartile deviation is then 0 and every step of the
+# clock would be an artifact.
+_LT_MIN_THRESHOLD_MS = 20.0
+# A single interval without an opposite neighbour can only come from a missed
+# or an extra beat or from signal loss, and these change it by far more than
+# 20 %. Anything smaller is a real change of the heart rate.
+_LT_MIN_SINGLE_DEVIATION = 0.20
+ARTIFACT_TYPES = ("ectopic", "missed", "extra", "longshort")
 
-    NeuroKit2 never checks the last two intervals of its input: its loop runs
-    ``while i < rr.size - 2``. So two intervals are added at the end, the ones
-    in ``following`` (the next beats of the same recording) or else mirrored
-    ones. ``fixpeaks_to_rr_indices`` drops them from the result again.
+
+def _lipponen_threshold(values: np.ndarray) -> np.ndarray:
+    """alpha times the quartile deviation of the 91 surrounding values.
+
+    The quartiles are taken from the signed values. Eq. 2 and 6 of the paper
+    print an absolute value, but only the signed form covers the 99.95 % of
+    normally distributed beats that the paper states for alpha = 5.2 (with the
+    absolute value it is 96.9 %) and comes near its false alarm rate.
     """
+    rolling = pd.Series(values).rolling(_LT_WINDOW, center=True, min_periods=1)
+    deviation = (rolling.quantile(0.75) - rolling.quantile(0.25)).to_numpy() / 2
+    return np.maximum(_LT_ALPHA * deviation, _LT_MIN_THRESHOLD_MS)
+
+
+def lipponen_subspaces(rr_values) -> dict:
+    """Normalised series of the decision algorithm, one value per RR interval."""
     rr = np.asarray(rr_values, dtype=float)
-    after = np.asarray(following, dtype=float)[:2]
-    rr = np.pad(np.concatenate([rr, after]), (0, 2 - len(after)), mode="reflect")
-    # int64: the platform default is 32 bit on some Windows builds and wraps
-    # for recordings longer than about 25 days
-    return np.insert(np.cumsum(rr).astype(np.int64), 0, 0)
+    drrs = np.diff(rr, prepend=rr[:1])
+    median = (
+        pd.Series(rr).rolling(_LT_MEDIAN, center=True, min_periods=1).median()
+    ).to_numpy()
+    mrrs = rr - median
+    mrrs = np.where(mrrs < 0, 2 * mrrs, mrrs)
+    th2 = _lipponen_threshold(mrrs)
+    drrs = drrs / _lipponen_threshold(drrs)
+    before = np.concatenate([[0.0], drrs[:-1]])
+    after = np.concatenate([drrs[1:], [0.0]])
+    after2 = np.concatenate([drrs[2:], [0.0, 0.0]])
+    return {
+        "rr": rr,
+        "median": median,
+        "th2": th2,
+        "drrs": drrs,
+        "mrrs": mrrs / th2,
+        "s12": np.where(drrs > 0, np.maximum(before, after), np.minimum(before, after)),
+        "s22": np.where(
+            drrs >= 0, np.minimum(after, after2), np.maximum(after, after2)
+        ),
+        "c1": _LT_C1,
+        "c2": _LT_C2,
+    }
 
 
-def fixpeaks_to_rr_indices(indices, n_rr: int) -> list[int]:
-    """Map NeuroKit2 ``signal_fixpeaks`` artifact indices to RR indices.
+def find_artifacts(rr_values, following=()) -> dict[str, list[int]]:
+    """Artifacts after Lipponen & Tarvainen (2019), as indices of RR intervals.
 
-    NK2 indexes peaks, and peak ``k`` ends the interval ``rr[k - 1]``. Indices
-    without a real RR interval are dropped (peak 0 is a synthetic value).
+    Own implementation, because the one in NeuroKit2 (0.2.13) marks two to
+    seven times as many normal beats; docs/science/validation.md has the comparison.
+    Every interval an error has changed is reported: a misplaced or ectopic
+    beat and an extra beat each change two. An interval has one type only.
+
+    ``following`` are the next beats of the same recording, if there are any.
+    Without them the end is mirrored, so the last beats are checked as well.
     """
-    if indices is None:
-        return []
-    return sorted({int(k) - 1 for k in indices if 1 <= int(k) <= n_rr})
+    n = len(rr_values)
+    found: dict[str, set[int]] = {name: set() for name in ARTIFACT_TYPES}
+    if n < 3:
+        return {name: [] for name in ARTIFACT_TYPES}
+    rr = np.asarray(rr_values, dtype=float)
+    rest = np.asarray(following, dtype=float)[:2]
+    rr = np.pad(np.concatenate([rr, rest]), (0, 2 - len(rest)), mode="reflect")
+
+    space = lipponen_subspaces(rr)
+    median, th2 = space["median"], space["th2"]
+    drr, mrr, s12, s22 = (space[k] for k in ("drrs", "mrrs", "s12", "s22"))
+    size = np.abs(drr)
+    ectopic = ((drr > 1) & (s12 < -_LT_C1 * drr - _LT_C2)) | (
+        (drr < -1) & (s12 > -_LT_C1 * drr + _LT_C2)
+    )
+    single = np.abs(rr - median) >= _LT_MIN_SINGLE_DEVIATION * median
+
+    for j in np.flatnonzero((size > 1) | (np.abs(mrr) > 3)):
+        j = int(j)
+        if j >= n:
+            break
+        if ectopic[j]:
+            # drr[j] is the step from interval j-1 to j. It is largest at the
+            # misplaced beat itself, which both intervals share.
+            left, right = size[j - 1], size[j + 1]
+            if size[j] >= left and size[j] >= right:
+                found["ectopic"].update((j - 1, j))
+            elif left > right and ectopic[j - 1]:
+                found["ectopic"].add(j - 1)
+            else:
+                found["ectopic"].add(j)
+            continue
+        candidates = [j]
+        if size[j + 1] < size[min(j + 2, n + 1)]:
+            candidates.append(j + 1)
+        for k in candidates:
+            if k >= n:
+                continue
+            is_long = (drr[k] > 1 and s22[k] < -1) or mrr[k] > 3
+            is_short = (drr[k] < -1 and s22[k] > 1) or mrr[k] < -3
+            if not (is_long or is_short) or not single[k]:
+                continue
+            if is_short and abs(rr[k] + rr[k + 1] - median[k]) < th2[k]:
+                found["extra"].update((k, k + 1))
+            elif is_long and abs(rr[k] / 2 - median[k]) < th2[k]:
+                found["missed"].add(k)
+            else:
+                found["longshort"].add(k)
+
+    result: dict[str, list[int]] = {}
+    taken: set[int] = set()
+    for name in ("missed", "extra", "ectopic", "longshort"):
+        own = {i for i in found[name] if 0 <= i < n} - taken
+        taken |= own
+        result[name] = sorted(own)
+    return {name: result[name] for name in ARTIFACT_TYPES}
 
 
 def interpolate_artifacts(
@@ -267,34 +369,27 @@ def interpolate_artifacts(
     return rr.tolist()
 
 
-def detect_artifacts_fixpeaks(rr_values: list[int], sampling_rate: int = 1000) -> dict:
-    """Detect and correct artifacts using NeuroKit2's Kubios algorithm.
-
-    Two-phase approach: detection with iterative=False (comprehensive),
-    then in-place interpolation for correction (preserves array length).
+def detect_artifacts_fixpeaks(rr_values: list[int]) -> dict:
+    """Detect artifacts (``find_artifacts``) and interpolate them in place.
 
     Args:
         rr_values: RR interval values in ms.
-        sampling_rate: Sampling rate (1000 for ms intervals).
 
     Returns:
         dict with the following keys:
-            - artifacts: per-type counts (ectopic/missed/extra/longshort)
-            - total_artifacts: sum of per-type counts
+            - artifacts: intervals per type (ectopic/missed/extra/longshort)
+            - total_artifacts: number of marked intervals
             - artifact_ratio: total_artifacts / len(rr_values)
-            - artifact_indices: sorted list of int indices into ``rr_values``
-              where NK2 flagged at least one artifact. Consumers (e.g. the
-              inspector overlay) should use this set rather than diffing
-              ``corrected_rr - rr_values``, which can miss artifacts that
-              happen to interpolate to themselves.
+            - artifact_indices: sorted indices into ``rr_values``. Use these
+              rather than ``corrected_rr - rr_values``, which misses artifacts
+              that happen to interpolate to themselves.
             - corrected_rr: list of in-place interpolated RR values
             - correction_applied: bool
             - error: why the detection failed, or None. Without this, a failure
               would look like a recording without artifacts.
     """
-    nk, available = _get_neurokit()
     empty = {
-        "artifacts": {"ectopic": 0, "missed": 0, "extra": 0, "longshort": 0},
+        "artifacts": dict.fromkeys(ARTIFACT_TYPES, 0),
         "total_artifacts": 0,
         "artifact_ratio": 0.0,
         "artifact_indices": [],
@@ -302,62 +397,19 @@ def detect_artifacts_fixpeaks(rr_values: list[int], sampling_rate: int = 1000) -
         "correction_applied": False,
         "error": None,
     }
-
     if len(rr_values) < 10:
         return empty
-    if not available:
-        return {**empty, "error": "NeuroKit2 is not available"}
 
     try:
-        rr_array = np.array(rr_values, dtype=float)
-        peak_indices = fixpeaks_input(rr_array)
-
-        # Detection: iterative=False finds ALL artifacts
-        info, _ = nk.signal_fixpeaks(
-            peak_indices,
-            sampling_rate=sampling_rate,
-            iterative=False,
-            method="Kubios",
-            show=False,
-        )
-
-        # Round 30 — peak-space -> RR-space index conversion.
-        # NK2's Kubios detector (_find_artifacts) works on
-        # ``rr = ediff1d(peaks, to_begin=0)``, which is PEAKS-space: it has
-        # the same length as ``peak_indices`` (N+1) and ``rr_nk[i]`` is the
-        # interval ENDING at peak i, i.e. ``rr_nk[i] == rr_values[i-1]``
-        # (rr_nk[0] is a synthetic mean, not a real interval). So an NK2
-        # artifact index k refers to ``rr_values[k-1]``. The previous code
-        # stored k directly, which (a) shifted every flagged beat one
-        # position later and (b) silently dropped a real artifact on the
-        # final beat (NK2 index N failed the ``< len(rr_values)`` guard).
-        # Verified empirically against NK2 0.2.13: an ectopic injected at
-        # rr_values[100] is reported by NK2 at index 101.
-        artifacts = {}
-        artifact_indices: set[int] = set()
-        for key in ["ectopic", "missed", "extra", "longshort"]:
-            indices = info.get(key, [])
-            if isinstance(indices, np.ndarray):
-                indices = indices.tolist()
-            elif not isinstance(indices, list):
-                indices = []
-            in_data = fixpeaks_to_rr_indices(indices, len(rr_values))
-            artifacts[key] = len(in_data)
-            artifact_indices.update(in_data)
-
-        total_artifacts = sum(artifacts.values())
-        artifact_ratio = total_artifacts / len(rr_values) if rr_values else 0
-
-        # In-place interpolation (preserves array length unlike NK2's corrected_peaks)
-        corrected_rr = interpolate_artifacts(rr_array, artifact_indices)
-
+        by_type = find_artifacts(rr_values)
+        indices = sorted(i for found in by_type.values() for i in found)
         return {
-            "artifacts": artifacts,
-            "total_artifacts": total_artifacts,
-            "artifact_ratio": artifact_ratio,
-            "artifact_indices": sorted(artifact_indices),
-            "corrected_rr": corrected_rr,
-            "correction_applied": total_artifacts > 0,
+            "artifacts": {name: len(found) for name, found in by_type.items()},
+            "total_artifacts": len(indices),
+            "artifact_ratio": len(indices) / len(rr_values),
+            "artifact_indices": indices,
+            "corrected_rr": interpolate_artifacts(rr_values, indices),
+            "correction_applied": bool(indices),
             "error": None,
         }
     except Exception as e:

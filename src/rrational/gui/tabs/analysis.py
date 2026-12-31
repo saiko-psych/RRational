@@ -683,7 +683,7 @@ class AnalysisDocumentation:
         lines.append("### 2.3 Artifact Correction")
         lines.append("")
         if self.artifact_correction:
-            lines.append("- **Method:** NeuroKit2 Kubios Algorithm")
+            lines.append("- **Method:** Lipponen & Tarvainen (2019)")
             lines.append("- **Status:** Applied")
             if self.artifact_results:
                 lines.append(
@@ -775,7 +775,7 @@ class AnalysisDocumentation:
         lines.append("### For Publication")
         lines.append("")
         artifact_text = (
-            "with Kubios artifact correction (NeuroKit2)"
+            "with Lipponen & Tarvainen artifact correction"
             if self.artifact_correction
             else "without artifact correction"
         )
@@ -1207,7 +1207,7 @@ def _render_repeating_section_analysis():
 
     # Artifact correction option
     apply_correction = st.checkbox(
-        "Apply artifact correction (NeuroKit2 Kubios)",
+        "Apply artifact correction (Lipponen & Tarvainen)",
         value=False,
         key="repeating_analysis_correction",
         help="Recommended for data with quality issues. Detects artifacts after "
@@ -1948,9 +1948,9 @@ def _render_single_participant_analysis():
         )
 
         # Artifact correction options
-        with st.expander("Artifact Correction (signal_fixpeaks)", expanded=False):
+        with st.expander("Artifact Correction", expanded=False):
             st.markdown("""
-            Uses NeuroKit2's `signal_fixpeaks()` with the **Kubios algorithm** to detect and correct:
+            Uses the algorithm of **Lipponen & Tarvainen (2019)** to detect and correct:
             - **Ectopic beats** (premature/delayed beats)
             - **Missed beats** (undetected R-peaks)
             - **Extra beats** (false positive detections)

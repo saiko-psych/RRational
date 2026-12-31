@@ -6,7 +6,6 @@ without a message if that failed, and ignored exclusion zones.
 
 from __future__ import annotations
 
-import shutil
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -72,8 +71,8 @@ def test_failure_is_reported(monkeypatch):
     assert "simulated failure" in error
 
 
-def test_analysis_in_the_app(tmp_path, monkeypatch):
-    shutil.copytree(REPO / "data" / "demo" / "hrv_logger", tmp_path / "raw")
+def test_analysis_in_the_app(tmp_path, monkeypatch, copy_demo):
+    copy_demo(tmp_path / "raw")
     monkeypatch.setattr(persistence, "PARTICIPANT_EVENTS_FILE", tmp_path / "pe.yml")
     monkeypatch.setattr(persistence, "CONFIG_DIR", tmp_path / "config")
     monkeypatch.setattr(sys, "argv", ["app.py", "--test-mode"])

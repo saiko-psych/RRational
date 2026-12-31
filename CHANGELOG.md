@@ -2,6 +2,15 @@
 
 All notable changes to RRational are documented here.
 
+## [Unreleased] — Artifact detection
+
+### Changed
+- **Artifact detection marks far fewer normal beats** and finds more ectopic
+  ones. RRational now has its own implementation of Lipponen & Tarvainen
+  (2019) instead of NeuroKit2's `signal_fixpeaks`. **HRV values of corrected
+  recordings change**; do not mix results from both versions in one study.
+  Numbers: `docs/science/validation.md`, section 4.
+
 ## [Unreleased] — Round 21 (Tutorial-Komplettierung BIDS/PRISM/Recipe)
 
 Schließt die Tutorial-Lücke für die R7-R10-Features die R17 nicht
