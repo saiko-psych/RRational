@@ -483,10 +483,10 @@ if (
 
 
 def generate_artifact_diagnostic_plots(rr_values: list[float]) -> bytes | None:
-    """Generate NeuroKit2 diagnostic plots for artifact detection.
+    """Diagnostic view of the artifact detection: thresholds and subspaces.
 
-    Uses NeuroKit2's signal_fixpeaks with show=True to generate the full
-    6-panel diagnostic view showing subspace classification, dRRs, and mRRs.
+    Draws the values and marks of ``find_artifacts`` with NeuroKit2's figure,
+    so the picture shows the same artifacts as the RR plot.
 
     Args:
         rr_values: List of RR intervals in milliseconds
@@ -504,51 +504,32 @@ def generate_artifact_diagnostic_plots(rr_values: list[float]) -> bytes | None:
     import matplotlib
     import matplotlib.pyplot as plt
 
-    from rrational.cleaning.quality import fixpeaks_input
+    from rrational.cleaning.quality import find_artifacts, lipponen_subspaces
 
     # Force Agg backend for figure generation
     original_backend = matplotlib.get_backend()
     matplotlib.use("Agg", force=True)
+    was_interactive = plt.isinteractive()
+    plt.ioff()
+    existing_figs = set(plt.get_fignums())
 
     try:
-        nk = get_neurokit()
-        peak_indices = fixpeaks_input(rr_values)
+        from neurokit2.signal.signal_fixpeaks import _plot_artifacts_lipponen2019
 
-        was_interactive = plt.isinteractive()
-        plt.ioff()
-        existing_figs = set(plt.get_fignums())
-        original_show = plt.show
-        plt.show = lambda *args, **kwargs: None
-
-        try:
-            # Use iterative=False for comprehensive artifact detection
-            info, _ = nk.signal_fixpeaks(
-                peak_indices,
-                sampling_rate=1000,
-                iterative=False,
-                method="Kubios",
-                show=True,
-            )
-            new_figs = set(plt.get_fignums()) - existing_figs
-            if new_figs:
-                fig = plt.figure(min(new_figs))
-                fig.set_size_inches(14, 10)
-                fig.tight_layout()
-                buf = io.BytesIO()
-                fig.savefig(
-                    buf, format="png", dpi=100, bbox_inches="tight", facecolor="white"
-                )
-                buf.seek(0)
-                img_bytes = buf.getvalue()
-                plt.close(fig)
-                return img_bytes
-        finally:
-            plt.show = original_show
-            if was_interactive:
-                plt.ion()
-        return None
-
+        _plot_artifacts_lipponen2019(
+            {**find_artifacts(rr_values), **lipponen_subspaces(rr_values)}
+        )
+        fig = plt.gcf()
+        fig.set_size_inches(14, 10)
+        fig.tight_layout()
+        buf = io.BytesIO()
+        fig.savefig(buf, format="png", dpi=100, bbox_inches="tight", facecolor="white")
+        return buf.getvalue()
     finally:
+        for number in set(plt.get_fignums()) - existing_figs:
+            plt.close(number)
+        if was_interactive:
+            plt.ion()
         try:
             matplotlib.use(original_backend, force=True)
         except Exception:
@@ -1055,7 +1036,7 @@ def cached_artifact_detection(
     segment_beats: int = 300,
     window_s: float | None = None,
 ):
-    """Cache artifact detection results with indices AND corrected RR from NeuroKit2.
+    """Cache artifact detection results with indices AND corrected RR.
 
     Args:
         rr_values_tuple: Tuple of RR interval values in ms
@@ -1093,8 +1074,7 @@ def cached_artifact_detection(
         import numpy as np
 
         from rrational.cleaning.quality import (
-            fixpeaks_input,
-            fixpeaks_to_rr_indices,
+            find_artifacts,
             interpolate_artifacts,
         )
 
@@ -1125,17 +1105,12 @@ def cached_artifact_detection(
 
         elif method in ("kubios_segmented", "lipponen2019_segmented"):
             # Segmented Lipponen/Kubios - process long recordings in chunks for better sensitivity
-            # Lipponen2019 uses NeuroKit2's Kubios method (Lipponen & Tarvainen, 2019)
-            if get_neurokit() is None:
-                raise RuntimeError("NeuroKit2 is not available")
-
             from rrational.gui.segmentation import (
                 generate_segments,
                 assess_segment_quality,
                 should_exclude_segment,
             )
 
-            nk = get_neurokit()
             rr_array = np.array(rr_list, dtype=float)
 
             # Determine window size: prefer window_s, fall back to segment_beats estimate
@@ -1174,29 +1149,16 @@ def cached_artifact_detection(
                 if len(segment_rr) < 10:
                     continue
 
-                peak_indices = fixpeaks_input(
-                    segment_rr, following=rr_array[seg.beat_end :]
-                )
-
                 segment_artifacts = 0
                 try:
-                    info, _ = nk.signal_fixpeaks(
-                        peak_indices,
-                        sampling_rate=1000,
-                        iterative=False,
-                        method="Kubios",
-                        show=False,
+                    found = find_artifacts(
+                        segment_rr, following=rr_array[seg.beat_end :]
                     )
 
                     # Collect artifacts and adjust indices to global position
                     segment_artifact_indices = set()
-                    for artifact_type in ["ectopic", "missed", "extra", "longshort"]:
-                        global_indices = [
-                            i + seg.beat_start
-                            for i in fixpeaks_to_rr_indices(
-                                info.get(artifact_type), len(segment_rr)
-                            )
-                        ]
+                    for artifact_type, local_indices in found.items():
+                        global_indices = [i + seg.beat_start for i in local_indices]
                         by_type[artifact_type] += len(global_indices)
                         indices_by_type[artifact_type].update(global_indices)
                         artifact_indices_set.update(global_indices)
@@ -1253,84 +1215,21 @@ def cached_artifact_detection(
 
         elif method in ("kubios", "lipponen2019"):
             # Single-pass Lipponen/Kubios method (Lipponen & Tarvainen, 2019)
-            if get_neurokit() is None:
-                raise RuntimeError("NeuroKit2 is not available")
-
-            import io
-            import matplotlib
-            import matplotlib.pyplot as plt
-
-            nk = get_neurokit()
             rr_array = np.array(rr_list, dtype=float)
-            peak_indices = fixpeaks_input(rr_array)
-
-            # TWO-PHASE APPROACH:
-            # Phase 1: DETECTION with iterative=FALSE and show=TRUE
-            #   - Finds ALL potential artifacts (comprehensive)
-            #   - Generates diagnostic plot showing these artifacts
-            # Phase 2: CORRECTION with iterative=TRUE
-            #   - Gets properly corrected RR intervals
-            #
-            # This ensures diagnostic and Plotly show the SAME artifacts (from Phase 1)
-
-            # Phase 1: Detection with show=True to capture diagnostic
-            original_backend = matplotlib.get_backend()
-            matplotlib.use("Agg", force=True)
-            was_interactive = plt.isinteractive()
-            plt.ioff()
-            existing_figs = set(plt.get_fignums())
-            original_show = plt.show
-            plt.show = lambda *args, **kwargs: None
-            diagnostic_bytes = None
-
+            indices_by_type = find_artifacts(rr_array)
+            by_type = {name: len(found) for name, found in indices_by_type.items()}
+            artifact_indices = sorted(
+                i for found in indices_by_type.values() for i in found
+            )
             try:
-                # Detection: iterative=FALSE for comprehensive artifact detection
-                info, _ = nk.signal_fixpeaks(
-                    peak_indices,
-                    sampling_rate=1000,
-                    iterative=False,  # Find ALL artifacts
-                    method="Kubios",
-                    show=True,  # Generate diagnostic plot
+                diagnostic_bytes = generate_artifact_diagnostic_plots(rr_list)
+            except Exception:
+                # The picture is extra information; the detection is done
+                import logging
+
+                logging.getLogger("rrational.gui.app").warning(
+                    "No diagnostic plot", exc_info=True
                 )
-
-                # Capture the generated diagnostic figure
-                new_figs = set(plt.get_fignums()) - existing_figs
-                if new_figs:
-                    fig = plt.figure(min(new_figs))
-                    fig.set_size_inches(14, 10)
-                    fig.tight_layout()
-                    buf = io.BytesIO()
-                    fig.savefig(
-                        buf,
-                        format="png",
-                        dpi=100,
-                        bbox_inches="tight",
-                        facecolor="white",
-                    )
-                    buf.seek(0)
-                    diagnostic_bytes = buf.getvalue()
-                    plt.close(fig)
-            finally:
-                plt.show = original_show
-                if was_interactive:
-                    plt.ion()
-                try:
-                    matplotlib.use(original_backend, force=True)
-                except Exception:
-                    pass
-
-            # Collect all artifact indices by type (from Phase 1 detection)
-            artifact_indices_set = set()
-            by_type = {}
-            indices_by_type = {}
-
-            for artifact_type in ["ectopic", "missed", "extra", "longshort"]:
-                indices = fixpeaks_to_rr_indices(info.get(artifact_type), len(rr_array))
-                by_type[artifact_type] = len(indices)
-                indices_by_type[artifact_type] = indices
-                artifact_indices_set.update(indices)
-
-            artifact_indices = sorted(artifact_indices_set)
             segment_stats = []  # No segments for single-pass methods
 
             # Create corrected RR by interpolating at artifact indices
@@ -4567,7 +4466,7 @@ def render_rr_plot_fragment(participant_id: str):
                     "Show diagnostic plots",
                     value=st.session_state.get(diag_plots_key, True),  # Default to True
                     key=f"show_artifact_diagnostic_{participant_id}",
-                    help="Show NeuroKit2 diagnostic plots: artifact types, criteria thresholds, and subspace classification",
+                    help="Show diagnostic plots: artifact types, criteria thresholds, and subspace classification",
                 )
                 # Store the checkbox value in session state for detection code to use
                 st.session_state[diag_plots_key] = show_diagnostic_plots

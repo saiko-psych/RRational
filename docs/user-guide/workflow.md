@@ -397,7 +397,7 @@ Click **"Analysis"** in the sidebar.
 |---------|-------------|
 | **Select Participant** | Choose which participant to analyze |
 | **Select Sections to Analyze** | Choose which sections to include (defaults to all validated) |
-| **Artifact Correction** | Enable NeuroKit2 Kubios algorithm for artifact correction |
+| **Artifact Correction** | Enable the artifact correction (Lipponen & Tarvainen 2019) |
 | **Aggregated** | One result per section (combines all windows) |
 | **Per-segment** | Separate results for each time-based segment within a section |
 | **Analyze HRV** | Run the analysis and show results |
@@ -552,7 +552,7 @@ the Analysis tab warns about them.
     - [ ] Recording device and app used
     - [ ] Recording duration per condition
     - [ ] Artifact detection method (e.g., "Lipponen & Tarvainen 2019")
-    - [ ] Artifact correction method (e.g., "Kubios algorithm via NeuroKit2")
+    - [ ] Artifact correction method (e.g., "linear interpolation of the marked intervals")
     - [ ] Artifact rate per condition (mean +/- SD)
     - [ ] Number of excluded segments and exclusion criteria
     - [ ] Beat count per condition

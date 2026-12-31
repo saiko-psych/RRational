@@ -328,7 +328,7 @@ def _two_levels():
         [900 + 40 * rng.standard_normal(100), 450 + 4 * rng.standard_normal(100)]
     )
     v[50] = 1700.0
-    v[160] = 520.0
+    v[160] = 620.0
     t = np.cumsum(v) / 1000
     t[100:] += 60
     return v, t

@@ -365,7 +365,7 @@ def render_data_tab():
                 step=5,
                 key="sudden_change_input_pct",
                 on_change=update_cleaning_config,
-                help="100% = disabled. Use NeuroKit2 artifact correction instead."
+                help="100% = disabled. Use the artifact correction instead."
             )
             with st.popover("About thresholds"):
                 st.markdown(CLEANING_THRESHOLDS_HELP)

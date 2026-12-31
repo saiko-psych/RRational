@@ -50,7 +50,7 @@ To make the two tools comparable, RRational's Kubios-aligned mode mirrors the Ku
 
 | Processing step | Kubios HRV Scientific v4.3.0 | RRational (`freq_method="kubios"`) |
 |---|---|---|
-| Beat correction | Automatic threshold (0.3) or none, per export | NeuroKit2 Kubios algorithm (Lipponen & Tarvainen 2019) |
+| Beat correction | Automatic threshold (0.3) or none, per export | Lipponen & Tarvainen (2019), at that time NeuroKit2's version |
 | Detrending | Smoothness Priors, λ = 500 | Smoothness Priors (Tarvainen et al. 2002), λ = 500 |
 | Interpolation | Cubic spline, 4 Hz | Cubic spline, 4 Hz |
 | PSD estimator | Welch FFT, 180 s window, 50% overlap | Welch FFT, 180 s window, 50% overlap |
@@ -166,7 +166,42 @@ The Kubios study also holds the uncorrected wrist-sensor series next to a simult
 
 ---
 
-## 4. Guideline conformance
+## 4. Artifact detection
+
+The detection after Lipponen & Tarvainen (2019) is an own implementation since the version after v0.9.3. "Before" is NeuroKit2's `signal_fixpeaks`, as RRational used it up to v0.9.3.
+
+**Against annotated ECG databases** (PhysioNet). "False alarms" are normal beats that were marked; "found" are ectopic beats with a mark on one of their two intervals. The variants were compared on the first two databases. The other three were only evaluated once the code was final.
+
+| Database | Beats | False alarms before → now | Ectopic beats found before → now |
+|---|---|---|---|
+| Fantasia (8 subjects at rest) | 61 000 | 1.10 % → 0.15 % | – |
+| MIT-BIH Arrhythmia (39 sections) | 58 000 | 0.87 % → 0.19 % | 84 % → 91 % |
+| **INCART** (73 sections) | 90 000 | 1.99 % → 1.18 % | 61 % → 86 % |
+| **MIT-BIH Supraventricular** (88 sections) | 95 000 | 2.35 % → 1.03 % | 72 % → 84 % |
+| **NSR2** (93 sections, healthy) | 220 000 | 3.13 % → 0.69 % | 90 % → 95 % |
+
+In 174 windows of 300 normal beats from NSR2, detection plus correction changed RMSSD by 13.4 % on average before (median 7.0 %) and by 7.4 % now (median 0.3 %).
+
+**Against Kubios** (Cilhoroz et al. 2020, 16 subjects with chest strap and ECG at the same time). Deviation of the corrected chest strap from the ECG, absolute values:
+
+| | Not corrected | Before | Now | Kubios automatic |
+|---|---|---|---|---|
+| RMSSD, median | 1.4 % | 5.4 % | 1.2 % | 1.2 % |
+| RMSSD, mean | 53.7 % | 9.9 % | 4.0 % | 4.0 % |
+| SDNN, mean | 23.9 % | 7.5 % | 2.5 % | 4.4 % |
+
+The idea for the 20 % rule came from cases in this data set, so it is no independent test.
+
+**What remains:**
+
+- The paper reports 0.04–0.06 % false alarms and 97 % found. That is not reached here. The selection of the recordings differs, and the paper leaves details open.
+- Small misplacements are found less often than before: 61 % instead of 91 % for twice the RMSSD of the recording (the paper reports 54 %).
+- Large alternating changes from breathing can still be marked. In one of the 16 subjects this lowered RMSSD by 8 %, where Kubios marked nothing. Look at the marks before correcting.
+- Missed and extra beats are replaced by interpolated values, no beat is inserted or removed. Four of them in 300 beats shift the duration by about 4 s. In simulations, inserting and removing lowered the median RMSSD error from about 1–1.5 % to 0.5 %.
+
+---
+
+## 5. Guideline conformance
 
 RRational implements recommendations from:
 
@@ -198,7 +233,7 @@ Implemented:
 > *Journal of Medical Engineering & Technology, 43*(3), 173–181.
 > DOI: [10.1080/03091902.2019.1640306](https://doi.org/10.1080/03091902.2019.1640306)
 
-Implemented: NeuroKit2's `intervals_process(method="kubios")` uses this algorithm.
+Implemented in `rrational.cleaning.quality.find_artifacts`, with the differences described in [section 4](#4-artifact-detection).
 
 ### Tarvainen et al. 2002 (Smoothness Priors detrending)
 > **Tarvainen, M. P., Ranta-Aho, P. O., & Karjalainen, P. A. (2002).**
@@ -216,7 +251,7 @@ Implemented in Kubios-compatible mode (`freq_method="kubios"`): an exact banded 
 
 ---
 
-## 5. One-page summary for students
+## 6. One-page summary for students
 
 RRational is scientifically valid because:
 

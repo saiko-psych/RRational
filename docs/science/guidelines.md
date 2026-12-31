@@ -15,7 +15,7 @@ RRational implements recommendations from:
 
 ### Artifact Detection
 
-RRational uses the **Lipponen-Tarvainen algorithm** (via NeuroKit2's Kubios implementation) which classifies beats into six categories: ectopic, long, short, missed, extra, and normal.
+RRational uses the **Lipponen-Tarvainen algorithm** (own implementation, see [Validation](validation.md#4-artifact-detection)) which classifies beats into six categories: ectopic, long, short, missed, extra, and normal.
 
 ``` mermaid
 flowchart TD

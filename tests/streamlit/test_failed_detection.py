@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import shutil
 import sys
 from pathlib import Path
 
@@ -16,7 +15,6 @@ from rrational.gui import persistence  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
 APP_PATH = REPO / "src" / "rrational" / "gui" / "app.py"
-DEMO = REPO / "data" / "demo" / "hrv_logger"
 PID = "0001CTRL"
 T = 180.0
 
@@ -29,11 +27,11 @@ def _broken(*args, **kwargs):
     raise ValueError("simulated failure")
 
 
-def test_failure_keeps_the_previous_artifacts(tmp_path, monkeypatch):
+def test_failure_keeps_the_previous_artifacts(tmp_path, monkeypatch, copy_demo):
     import streamlit as st
 
     st.cache_data.clear()
-    shutil.copytree(DEMO, tmp_path / "raw")
+    copy_demo(tmp_path / "raw")
     monkeypatch.setattr(persistence, "PARTICIPANT_EVENTS_FILE", tmp_path / "pe.yml")
     monkeypatch.setattr(sys, "argv", ["app.py", "--test-mode"])
     at = AppTest.from_file(str(APP_PATH), default_timeout=T)
@@ -75,18 +73,16 @@ def test_failed_windows_are_reported(monkeypatch):
 
     import rrational.gui.app as gui
 
-    real = gui.get_neurokit()
+    real = quality.find_artifacts
     calls = []
 
-    class Flaky:
-        @staticmethod
-        def signal_fixpeaks(*args, **kwargs):
-            calls.append(1)
-            if len(calls) == 1 or always:
-                raise ValueError("bad window")
-            return real.signal_fixpeaks(*args, **kwargs)
+    def flaky(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1 or always:
+            raise ValueError("bad window")
+        return real(*args, **kwargs)
 
-    monkeypatch.setattr(gui, "get_neurokit", lambda: Flaky)
+    monkeypatch.setattr(quality, "find_artifacts", flaky)
     rr = tuple(800 + 20 * np.random.default_rng(0).standard_normal(1200))
     detect = gui.cached_artifact_detection.__wrapped__
     always = False
