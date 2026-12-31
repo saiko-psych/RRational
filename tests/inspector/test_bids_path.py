@@ -42,19 +42,19 @@ def test_update_rejects_unknown_field(tmp_path: Path) -> None:
 
 def test_directory_includes_session_when_set(tmp_path: Path) -> None:
     bp = RRBIDSPath(subject="01", root=tmp_path, session="pre")
-    assert bp.directory == tmp_path / "sub-01" / "ses-pre" / "physio"
+    assert bp.directory == tmp_path / "sub-01" / "ses-pre" / "beh"
 
 
 def test_directory_skips_session_when_unset(tmp_path: Path) -> None:
     bp = RRBIDSPath(subject="01", root=tmp_path)
-    assert bp.directory == tmp_path / "sub-01" / "physio"
+    assert bp.directory == tmp_path / "sub-01" / "beh"
 
 
 def test_mkdir_creates_directory(tmp_path: Path) -> None:
     bp = RRBIDSPath(subject="01", root=tmp_path, session="pre")
     d = bp.mkdir()
     assert d.is_dir()
-    assert d == tmp_path / "sub-01" / "ses-pre" / "physio"
+    assert d == tmp_path / "sub-01" / "ses-pre" / "beh"
 
 
 def test_match_finds_sidecars(tmp_path: Path) -> None:

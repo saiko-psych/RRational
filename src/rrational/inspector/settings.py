@@ -28,6 +28,7 @@ _DEFAULTS: dict[str, object] = {
     "recent_files": [],  # list[str] — most-recent first
     "max_recent": 10,
     "last_dir": "",  # str — last directory used in Open dialog
+    "last_export_dir": "",  # str — last BIDS / PRISM dataset folder
     "geometry": None,  # QByteArray — main window geometry
     "window_state": None,  # QByteArray — dock/toolbar state
     "show_sidebar": True,

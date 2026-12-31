@@ -31,6 +31,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from rrational import __version__
+
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from rrational.inspector.data_loader import InspectorData
 
@@ -53,30 +55,30 @@ class PRISMExportPaths:
 # Only the keys actually emitted in the TSV are described here; the
 # exporter looks up each metric in this table to fill the column block.
 _COLUMN_META: dict[str, tuple[str, str, str]] = {
-    "n_beats": ("Number of RR intervals", "count", "integer"),
-    "duration_s": ("Recording duration", "s", "number"),
-    "mean_hr_bpm": ("Mean heart rate", "bpm", "number"),
-    "mean_nn_ms": ("Mean NN interval", "ms", "number"),
+    "n_beats": ("Number of analysed RR intervals", "count", "integer"),
+    "duration_s": ("Duration of the analysed beats", "s", "float"),
+    "mean_hr_bpm": ("Mean heart rate", "bpm", "float"),
+    "mean_nn_ms": ("Mean NN interval", "ms", "float"),
     "sdnn_ms": (
         "Standard deviation of NN intervals (SDNN)",
         "ms",
-        "number",
+        "float",
     ),
     "rmssd_ms": (
         "Root mean square of successive NN differences (RMSSD)",
         "ms",
-        "number",
+        "float",
     ),
     "pnn50_pct": (
         "Percentage of successive NN intervals differing by > 50 ms (pNN50)",
         "%",
-        "number",
+        "float",
     ),
-    "lf_ms2": ("Low-frequency power (0.04 - 0.15 Hz)", "ms^2", "number"),
-    "hf_ms2": ("High-frequency power (0.15 - 0.40 Hz)", "ms^2", "number"),
-    "lf_hf_ratio": ("LF / HF ratio", "ratio", "number"),
-    "sd1_ms": ("Poincare SD1", "ms", "number"),
-    "sd2_ms": ("Poincare SD2", "ms", "number"),
+    "lf_ms2": ("Low-frequency power (0.04 - 0.15 Hz)", "ms^2", "float"),
+    "hf_ms2": ("High-frequency power (0.15 - 0.40 Hz)", "ms^2", "float"),
+    "lf_hf_ratio": ("LF / HF ratio", "ratio", "float"),
+    "sd1_ms": ("Poincare SD1", "ms", "float"),
+    "sd2_ms": ("Poincare SD2", "ms", "float"),
 }
 
 
@@ -105,6 +107,7 @@ def _sidecar_for(
     biometric_kind: str,
     data: "InspectorData",
     software_platform: str,
+    description: str | None = None,
 ) -> dict:
     """Build the PRISM biometrics JSON sidecar."""
     column_blocks: dict[str, dict] = {}
@@ -113,7 +116,7 @@ def _sidecar_for(
             continue
         long_name, units, dtype = _COLUMN_META[key]
         column_blocks[key] = {
-            "LongName": long_name,
+            "Description": long_name,
             "Units": units,
             "DataType": dtype,
         }
@@ -125,15 +128,14 @@ def _sidecar_for(
             "FileFormat": "tsv",
             "Equipment": data.device or "Unknown",
             "SoftwarePlatform": software_platform,
+            "SoftwareVersion": __version__,
         },
         # ----- PRISM Study block -----
         "Study": {
-            "BiometricName": "Heart rate variability",
-            "OriginalName": biometric_kind,
-            "Description": (
-                "Per-recording HRV summary metrics computed from the "
-                "RR-interval time series."
-            ),
+            "BiometricName": biometric_kind,
+            "OriginalName": "Heart rate variability",
+            "Description": description
+            or "HRV summary metrics computed from the RR-interval time series.",
         },
         # ----- PRISM Metadata block -----
         "Metadata": {
@@ -161,6 +163,7 @@ def export_prism_biometrics(
     biometric_kind: str = DEFAULT_BIOMETRIC_KIND,
     software_platform: str = "RRational",
     data: "InspectorData | None" = None,
+    description: str | None = None,
 ) -> PRISMExportPaths:
     """Write a PRISM biometrics TSV + JSON sidecar for ``metrics``.
 
@@ -178,7 +181,7 @@ def export_prism_biometrics(
         the same boundary instead of mid-write.
     biometric_kind
         Free-text identifier for the biometric "test", e.g. ``hrv``
-        (default). Filed into the filename and into ``Study.OriginalName``.
+        (default). Filed into the filename and into ``Study.BiometricName``.
     software_platform
         PRISM's ``Technical.SoftwarePlatform`` field. Defaults to
         ``"RRational"``; callers that ran the Kubios-compatible
@@ -188,6 +191,9 @@ def export_prism_biometrics(
         the ``Equipment`` (= device) and ``Experimenter`` fields. The
         export still runs if ``None`` — those keys get sensible
         fallbacks.
+    description
+        How the metrics were computed (section, correction, method), for
+        ``Study.Description``.
 
     Returns
     -------
@@ -230,7 +236,9 @@ def export_prism_biometrics(
 
         data = InspectorData(t=_np.array([0.0]), v=_np.array([0.0]))
 
-    sidecar = _sidecar_for(metrics, biometric_kind, data, software_platform)
+    sidecar = _sidecar_for(
+        metrics, biometric_kind, data, software_platform, description
+    )
     json_path.write_text(
         json.dumps(sidecar, indent=2) + "\n",
         encoding="utf-8",

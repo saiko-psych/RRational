@@ -217,6 +217,18 @@ def hrv_frequency_frame(peaks, freq_method: str) -> pd.DataFrame:
     )
 
 
+def _poincare_metrics(rr: np.ndarray) -> dict:
+    """SD1, SD2 and their ratio (Brennan et al. 2001), as NeuroKit has them.
+
+    ``nk.hrv_nonlinear`` always computes entropies and fractal dimensions as
+    well, which takes over a minute for a recording of 100 minutes.
+    """
+    sd1 = np.std((rr[:-1] - rr[1:]) / np.sqrt(2), ddof=1)
+    sd2 = np.std((rr[:-1] + rr[1:]) / np.sqrt(2), ddof=1)
+    ratio = sd1 / sd2 if sd2 > 0 else float("nan")
+    return {"HRV_SD1": [sd1], "HRV_SD2": [sd2], "HRV_SD1SD2": [ratio]}
+
+
 def calculate_hrv_metrics(
     nn_ms_list: list[float],
     use_windows: bool = True,
@@ -340,7 +352,11 @@ def calculate_hrv_metrics(
 
         if need_nonlinear:
             try:
-                hrv_nl = nk.hrv_nonlinear(peaks, sampling_rate=1000, show=False)
+                wanted = selected_set & nonlinear
+                if wanted <= {"SD1", "SD2", "SD1SD2"}:
+                    hrv_nl = _poincare_metrics(np.diff(peaks))
+                else:
+                    hrv_nl = nk.hrv_nonlinear(peaks, sampling_rate=1000, show=False)
                 for m in selected_set & nonlinear:
                     result[m] = hrv_nl.get(f"HRV_{m}", [None])[0]
             except Exception:

@@ -249,12 +249,11 @@ PAGES: tuple[WalkthroughPage, ...] = (
             "<i>Tools &rarr; Export to BIDS-physio&hellip;</i>.</p>"
             "<p>Output: <code>sub-&lt;pid&gt;[_ses-&lt;ses&gt;]_task-&lt;task&gt;"
             "_recording-cardiac_physio.tsv.gz</code> + matching JSON "
-            "sidecar with required BIDS metadata. The sampling-frequency "
-            "field uses the mean beat rate per the BIDS spec's "
-            "documented workaround for event-spaced cardiac data.</p>"
-            "<p>For DSGVO-compliant data sharing, tick "
-            "<b>Anonymize</b> to shift the recording date back by N days "
-            "and strip experimenter/description fields.</p>"
+            "sidecar, in the folders of a BIDS dataset. The file holds the "
+            "time and RR interval of every beat as recorded, without "
+            "exclusion zones and corrections.</p>"
+            "<p>The recording date, experimenter and notes are left out "
+            "unless you ask for them in the dialog.</p>"
         ),
         try_target_attr=None,
     ),

@@ -132,7 +132,8 @@ def test_sidecar_has_prism_top_level_blocks(tmp_path: Path):
     assert sidecar["Technical"]["Type"] == "Biometrics"
     assert sidecar["Technical"]["FileFormat"] == "tsv"
     assert sidecar["Technical"]["SoftwarePlatform"] == "RRational"
-    assert sidecar["Study"]["BiometricName"] == "Heart rate variability"
+    assert sidecar["Study"]["BiometricName"] == "hrv"
+    assert sidecar["Study"]["OriginalName"] == "Heart rate variability"
     assert sidecar["Metadata"]["SchemaVersion"] == "1.1.1"
 
 
@@ -166,7 +167,7 @@ def test_sidecar_column_blocks_describe_each_metric(tmp_path: Path):
     # data type.
     assert sidecar["sdnn_ms"]["Units"] == "ms"
     assert sidecar["pnn50_pct"]["Units"] == "%"
-    assert sidecar["lf_hf_ratio"]["DataType"] == "number"
+    assert sidecar["lf_hf_ratio"]["DataType"] == "float"
     assert sidecar["n_beats"]["DataType"] == "integer"
 
 
