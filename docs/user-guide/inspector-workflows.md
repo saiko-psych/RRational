@@ -4,6 +4,8 @@ Six end-to-end recipes for the most common Inspector tasks. Each
 workflow lists the exact menu items and keyboard shortcuts to use, so
 you can follow it without prior tool familiarity.
 
+New to the Inspector? Start with the [tutorials](inspector-tutorials.md).
+
 For the underlying feature reference see
 [Inspector features](inspector-features.md). For the Streamlit web app
 side, see [Workflow](workflow.md).
@@ -81,7 +83,7 @@ A specific recording needs careful, beat-by-beat inspection.
 
 1. Load the recording in the **Participant** tab.
 2. On the right, the **Preprocessing** panel runs the Lipponen 2019
-   detector when you click **Detect**. Orange X markers are flagged
+   detector when you click **Detect**. Red dots are flagged
    beats. Each part between two recording gaps (longer than 15 s) is
    checked on its own; parts with fewer than 10 beats are not checked,
    and the panel says how many beats that concerns.

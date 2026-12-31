@@ -33,6 +33,8 @@ tests/data/
 # HRV data files (real participant data)
 *_RR_*.csv
 *_Events_*.csv
+# Simulated practice recording for the docs
+!docs/assets/tutorial/2025-03-19_*_0001DEMO.csv
 !tests/fixtures/**/*_RR_*.csv
 !tests/fixtures/**/*_Events_*.csv
 !data/demo/**/*_RR_*.csv
