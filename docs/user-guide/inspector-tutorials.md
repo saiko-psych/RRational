@@ -94,20 +94,21 @@ The analysis uses the corrected values only while the box is ticked.
 
 ## 5. Check the marked beats
 
-The detection also marks normal beats. Correcting those lowers the variability, so
-look at every mark before you accept the correction.
+The detection is not perfect: it can mark a normal beat, for example when breathing
+changes the heart rate strongly, and it can miss a small error. Look at every mark
+before you accept the correction.
 
-![Removing the mark from a normal beat](../assets/tutorial/5-review.gif)
+![Looking at a mark, removing it and undoing the click](../assets/tutorial/5-review.gif)
 
-1. Zoom in on the marks at 10:00:50. Two beats are clearly wrong: one too short, the
-   next too long. The third, at 850 ms, fits its neighbours.
-2. Tick **Manual mark mode** and click that third beat. The red dot becomes a hollow
-   grey ring: the beat is kept as it is.
-3. Clicking an unmarked beat marks it as an artifact. `Ctrl+Z` undoes a click.
+1. Zoom in on the marks at 10:00:50. One interval is too short, the next too long:
+   a premature beat with its pause. Both marks are right.
+2. To practise, tick **Manual mark mode** and click the upper one. The red dot becomes
+   a hollow grey ring: the beat would be kept as it is. `Ctrl+Z` brings the mark back.
+3. Clicking an unmarked beat marks it as an artifact.
 4. Untick **Manual mark mode** and tick **Use corrected RR values**.
 
-Another normal beat is marked at 10:10:05, where the heart rate changes after the
-music.
+In this recording all marks outside the excluded stretch are right. At 10:10:05, where
+the heart rate changes after the music, there is no mark: a quick change is no error.
 
 ---
 
@@ -125,10 +126,11 @@ errors:
 
 | Section | RMSSD without correction | RMSSD after lessons 3–5 | True RMSSD |
 |---|---|---|---|
-| `rest_pre` | 89.2 ms | 35.9 ms | 35.7 ms |
-| `music` | – | 17.5 ms | 17.4 ms |
+| `rest_pre` | 89.2 ms | 35.9 ms | 36.1 ms |
+| `music` | – | 17.3 ms | 17.4 ms |
 
-Your numbers can differ slightly, depending on where you split. Three errors in
+Your numbers can differ slightly, depending on where you split. If `music` ends a second
+too late, it contains the change of the heart rate and its RMSSD rises to about 19 ms. Three errors in
 five minutes were enough to more than double the RMSSD of `rest_pre`. Real recordings do not
 come with a true value, which is why lesson 5 matters.
 
