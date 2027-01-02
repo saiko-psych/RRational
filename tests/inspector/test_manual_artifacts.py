@@ -124,6 +124,23 @@ def test_click_on_algorithm_artifact_excludes_it(main_window):
     assert 80 not in plot.manual_added_indices()
 
 
+def test_unmarked_beat_loses_its_filled_dot(main_window):
+    """The hollow grey ring alone must mark it: with the filled dot still
+    beneath, unmarking a beat changed nothing on screen."""
+    data = _synthetic_dataset(main_window)
+    plot = main_window._browse_tab._plot
+    plot.set_artifacts(np.array([80, 90], dtype=np.int64))
+
+    def drawn(overlay):
+        return list(overlay.getData()[0])
+
+    _click_at_beat(plot, 80)
+    assert drawn(plot._artifact_overlay) == [data.t[90]]
+    assert drawn(plot._excluded_overlay) == [data.t[80]]
+    _click_at_beat(plot, 80)
+    assert drawn(plot._artifact_overlay) == [data.t[80], data.t[90]]
+
+
 def test_click_on_manual_artifact_removes_it(main_window):
     """A second click on a manual mark toggles it off."""
     _synthetic_dataset(main_window)

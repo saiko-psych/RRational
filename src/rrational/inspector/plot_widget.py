@@ -666,11 +666,8 @@ class RRPlotWidget(pg.PlotWidget):
         if self._times is None or len(indices) == 0:
             self._artifact_overlay.clear_points()
             return
-        ts = self._times[indices].tolist()
-        vs = self._values[indices].tolist()
-        self._artifact_overlay.set_points(ts, vs)
         self._artifact_overlay.setVisible(True)
-        # Re-render manual overlays now that the algo set is known.
+        # Draws the detected beats too, without those the user unmarked.
         self._refresh_manual_overlays()
 
     def clear_artifacts(self) -> None:
@@ -731,7 +728,7 @@ class RRPlotWidget(pg.PlotWidget):
         return set(self._manual_removed_indices)
 
     def _refresh_manual_overlays(self) -> None:
-        """Re-paint the manual + excluded scatter overlays from the sets."""
+        """Re-paint the artifact, manual and excluded overlays from the sets."""
         if self._times is None:
             self._manual_overlay.clear_points()
             self._excluded_overlay.clear_points()
@@ -740,6 +737,16 @@ class RRPlotWidget(pg.PlotWidget):
         n = len(self._times)
         added_valid = sorted(i for i in self._manual_added_indices if 0 <= i < n)
         removed_valid = sorted(i for i in self._manual_removed_indices if 0 <= i < n)
+        # An unmarked beat shows only the hollow grey ring; the filled dot
+        # beneath would shine through and look as if nothing had happened.
+        detected = sorted(
+            i
+            for i in self._algorithm_indices - self._manual_removed_indices
+            if 0 <= i < n
+        )
+        self._artifact_overlay.set_points(
+            self._times[detected].tolist(), self._values[detected].tolist()
+        )
         if added_valid:
             ts = self._times[added_valid].tolist()
             vs = self._values[added_valid].tolist()

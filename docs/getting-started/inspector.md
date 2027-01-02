@@ -108,6 +108,8 @@ cheat sheet.
 
 ## Learn more
 
+- [Inspector tutorials](../user-guide/inspector-tutorials.md): six short lessons
+  with a practice recording
 - [Inspector feature reference](../user-guide/inspector-features.md)
 - [Inspector keyboard shortcuts](../user-guide/inspector-keyboard-shortcuts.md)
 - `Help → Workflow walkthrough` (in the app) — interactive 11-page tour.
