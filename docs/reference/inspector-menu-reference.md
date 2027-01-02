@@ -137,7 +137,7 @@ loaded.
 | Workflow walkthrough… | Open the 11-page wizard |
 | Welcome… | Re-open the first-launch welcome dialog |
 | Keyboard shortcuts (F1) | Open the shortcut reference |
-| About RRational… | Version + license + dependency list |
+| About RRational… | Version, license and project page |
 | Report a bug… | Open the project's GitHub issue tracker |
 
 ---
