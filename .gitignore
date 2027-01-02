@@ -51,6 +51,7 @@ tests/data/
 dist/
 build/
 *.spec
+!/inspector.spec
 
 # Throwaway test screenshots
 test_*.png

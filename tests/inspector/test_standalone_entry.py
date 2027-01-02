@@ -175,3 +175,21 @@ def test_main_window_constructs_under_offscreen(qtbot, tmp_path):
     # (missing plugin, bad signal connection) the bundle would too.
     win.show()
     assert win.windowTitle() == "RRational"
+
+
+def test_self_test_reports_success_and_failure(qtbot, tmp_path, monkeypatch):
+    """The release build trusts this exit code."""
+    from rrational.analysis import hrv_compute
+    from rrational.inspector import app as app_module
+
+    log = tmp_path / "log.txt"
+    window = app_module.MainWindow()
+    qtbot.addWidget(window)
+    assert app_module._self_test(window, log) == 0
+    assert "self-test passed" in log.read_text()
+
+    monkeypatch.setattr(
+        hrv_compute, "calculate_hrv_metrics", lambda *a, **k: ({"RMSSD": 30}, None, 1)
+    )
+    assert app_module._self_test(window, log) == 1
+    assert "no value for" in log.read_text()

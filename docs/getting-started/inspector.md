@@ -21,7 +21,7 @@ Pick the archive that matches your platform:
 | Windows 10 / 11 | `RRational-Inspector-Windows.zip` | x86_64 |
 | macOS (Intel) | `RRational-Inspector-macOS-Intel.zip` | x86_64 |
 | macOS (Apple Silicon M1 / M2 / M3 / M4) | `RRational-Inspector-macOS-AppleSilicon.zip` | arm64 |
-| Linux (Ubuntu 22.04 + / Debian 12 +) | `RRational-Inspector-Linux.tar.gz` | x86_64 |
+| Linux (Ubuntu 24.04 + / Debian 13 +) | `RRational-Inspector-Linux.tar.gz` | x86_64 |
 
 ### Which macOS build do I need?
 
@@ -36,15 +36,13 @@ Running the wrong build produces the error `Bad CPU type in executable`.
 
 1. Download and extract the archive for your platform.
 2. Launch the binary:
-    - **Windows:** double-click `RRational-Inspector.exe`.
-    - **macOS:** double-click `RRational-Inspector`. The first launch is
-      blocked by Gatekeeper because the binary is not yet code-signed —
-      right-click the binary and choose **Open**, or run
-      `xattr -dr com.apple.quarantine /path/to/RRational-Inspector` once
-      in Terminal.
-    - **Linux:** run `./RRational-Inspector` from a terminal, or set the
-      executable bit (`chmod +x RRational-Inspector`) and double-click in
-      your file manager.
+    - **Windows:** double-click `RRational-Inspector.exe` in the extracted folder.
+      Keep the folder together, the program needs the files next to it.
+    - **macOS:** `RRational-Inspector.app`. macOS blocks the first start because
+      the app is not signed. Run
+      `xattr -dr com.apple.quarantine /path/to/RRational-Inspector.app` once in
+      Terminal.
+    - **Linux:** run `./RRational-Inspector` in the extracted folder.
 
 No Python installation is required — the executable bundles its own
 Python runtime, Qt 6, PyQtGraph, NeuroKit2, and SciPy.

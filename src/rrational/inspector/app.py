@@ -142,7 +142,51 @@ def _build_parser() -> argparse.ArgumentParser:
             "where the OS passes ``--file C:\\path\\foo.rrational``."
         ),
     )
+    parser.add_argument(
+        "--self-test",
+        metavar="LOGFILE",
+        type=Path,
+        help=(
+            "Open the demo recording, detect artifacts, compute HRV metrics, "
+            "write the outcome to LOGFILE and exit with 0 if everything worked. "
+            "The release build runs this on the packaged program."
+        ),
+    )
     return parser
+
+
+def _self_test(window: MainWindow, log: Path) -> int:
+    """Run the main steps once; a module missing in a build shows up here."""
+    import traceback
+
+    from rrational import __version__
+    from rrational.analysis.hrv_compute import calculate_hrv_metrics
+
+    try:
+        window.test_mode = True  # no dialogs
+        window.load_demo_dataset()
+        panel = window._browse_tab._preprocessing_panel
+        panel._on_detect_clicked()
+        result = panel._last_result
+        if result is None or result.error or result.corrected_v is None:
+            raise RuntimeError(f"artifact detection: {result and result.error}")
+        rr = [float(v) for v in result.corrected_v if v == v]
+        names = ["RMSSD", "SDNN", "LF", "HF", "SampEn", "DFA_alpha1"]
+        for method in ("neurokit", "kubios"):
+            metrics, _, _ = calculate_hrv_metrics(
+                rr, use_windows=False, selected_metrics=names, freq_method=method
+            )
+            missing = [n for n in names if not metrics.get(n, 0) > 0]
+            if missing:
+                raise RuntimeError(f"{method}: no value for {missing}")
+        if window.grab().isNull():
+            raise RuntimeError("the window could not be drawn")
+    except Exception:
+        text, code = traceback.format_exc(), 1
+    else:
+        text, code = f"RRational {__version__}: self-test passed\n", 0
+    log.write_text(text, encoding="utf-8")  # a windowed program has no console
+    return code
 
 
 def run(argv: list[str] | None = None) -> int:
@@ -223,6 +267,8 @@ def run(argv: list[str] | None = None) -> int:
 
     window = MainWindow(initial_path=initial_path)
     window.show()
+    if args.self_test:
+        return _self_test(window, args.self_test)
 
     # Qt event loop. Call the INSTANCE method — ``QApplication.exec_(app)`` is
     # wrong because ``exec_`` is a static/no-arg method, so passing ``app``

@@ -5,9 +5,13 @@ on:
     tags:
       - 'v*'  # Trigger on version tags like v0.9.0
   workflow_dispatch:  # Allow manual trigger for testing
+  pull_request:  # Test the builds when something about them changes
+    paths:
+      - .github/workflows/build-release.yml
+      - inspector.spec
 
 permissions:
-  contents: write  # Needed for creating releases
+  contents: read
 
 jobs:
   build:
@@ -16,16 +20,18 @@ jobs:
       matrix:
         include:
           # Runner versions are pinned (no *-latest) to avoid silent architecture
-          # or toolchain migrations between releases. Bump deliberately.
+          # or toolchain migrations between releases. Bump deliberately. A job
+          # for a runner that GitHub has retired waits 24 hours and blocks the
+          # release: https://github.com/actions/runner-images#available-images
           - os: windows-2022
             artifact_name: RRational-Windows
             asset_ext: .zip
             arch_label: x86_64
-          - os: macos-13           # Last Intel runner (x86_64) - deprecated by GitHub in 2026-xx
+          - os: macos-15-intel
             artifact_name: RRational-macOS-Intel
             asset_ext: .zip
             arch_label: x86_64
-          - os: macos-14           # Apple Silicon (arm64)
+          - os: macos-15           # Apple Silicon (arm64)
             artifact_name: RRational-macOS-AppleSilicon
             asset_ext: .zip
             arch_label: arm64
@@ -35,18 +41,19 @@ jobs:
             arch_label: x86_64
 
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     name: Build (${{ matrix.os }} / ${{ matrix.arch_label }})
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: '3.11'
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v4
+        uses: astral-sh/setup-uv@v10.4.2
 
       - name: Install dependencies
         # Build tools pinned to prevent surprise breakage from upstream releases.
@@ -109,11 +116,34 @@ jobs:
           echo "=== file $BIN ==="
           file "$BIN"
           EXPECTED="${{ matrix.arch_label }}"
-          if ! file "$BIN" | grep -qi "$EXPECTED"; then
+          # Linux writes x86-64, macOS x86_64
+          if ! file "$BIN" | tr - _ | grep -qi "$EXPECTED"; then
             echo "::error::Architecture mismatch: expected $EXPECTED, file output above."
             exit 1
           fi
           echo "OK: binary is $EXPECTED"
+
+      # Starts the packaged app and waits until it answers
+      - name: Start test (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          xvfb-run -a dist/RRational/RRational > start.log 2>&1 &
+          pid=$!
+          for _ in $(seq 60); do
+            sleep 2
+            for port in $(ss -ltnH | awk '{print $4}' | sed 's/.*://' | sort -u); do
+              if [ "$(curl -s -m 2 "http://localhost:$port/_stcore/health")" = ok ]; then
+                sleep 10  # the window opens after the server
+                cat start.log
+                kill -0 $pid && exit 0
+                echo "::error::The app closed right after the start"
+                exit 1
+              fi
+            done
+          done
+          cat start.log
+          echo "::error::The app did not answer within two minutes"
+          exit 1
 
       # Package the build output
       - name: Package (Windows)
@@ -127,7 +157,7 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           cd dist
-          zip -r ${{ matrix.artifact_name }}.zip RRational/
+          zip -qry ${{ matrix.artifact_name }}.zip RRational/
 
       - name: Package (Linux)
         if: runner.os == 'Linux'
@@ -136,7 +166,7 @@ jobs:
           tar -czf ${{ matrix.artifact_name }}.tar.gz RRational/
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact_name }}
           path: dist/${{ matrix.artifact_name }}${{ matrix.asset_ext }}
@@ -162,11 +192,11 @@ jobs:
             artifact_name: RRational-Inspector-Windows
             asset_ext: .zip
             arch_label: x86_64
-          - os: macos-13           # Last Intel runner (x86_64)
+          - os: macos-15-intel
             artifact_name: RRational-Inspector-macOS-Intel
             asset_ext: .zip
             arch_label: x86_64
-          - os: macos-14           # Apple Silicon (arm64)
+          - os: macos-15           # Apple Silicon (arm64)
             artifact_name: RRational-Inspector-macOS-AppleSilicon
             asset_ext: .zip
             arch_label: arm64
@@ -176,18 +206,19 @@ jobs:
             arch_label: x86_64
 
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     name: Build Inspector (${{ matrix.os }} / ${{ matrix.arch_label }})
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: '3.11'
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v4
+        uses: astral-sh/setup-uv@v10.4.2
 
       - name: Install dependencies (inspector extras + PyInstaller)
         # The inspector optional-dependencies group brings PySide6, pyqtgraph,
@@ -225,137 +256,140 @@ jobs:
         if: runner.os != 'Windows'
         shell: bash
         run: |
-          # Spec may produce one-file (single binary) or one-folder
-          # (binary inside folder) depending on RR_ONEFILE. Detect both.
-          if [ -f "dist/RRational-Inspector" ]; then
-            BIN="dist/RRational-Inspector"
+          if [ "$RUNNER_OS" = macOS ]; then
+            BIN="dist/RRational-Inspector.app/Contents/MacOS/RRational-Inspector"
           else
             BIN="dist/RRational-Inspector/RRational-Inspector"
           fi
           echo "=== file $BIN ==="
           file "$BIN"
           EXPECTED="${{ matrix.arch_label }}"
-          if ! file "$BIN" | grep -qi "$EXPECTED"; then
+          # Linux writes x86-64, macOS x86_64
+          if ! file "$BIN" | tr - _ | grep -qi "$EXPECTED"; then
             echo "::error::Architecture mismatch: expected $EXPECTED, file output above."
             exit 1
           fi
           echo "OK: inspector binary is $EXPECTED"
 
-      # Package the inspector build output.
+      # Opens the demo recording, detects artifacts and computes HRV metrics
+      # with the packaged program. Finds modules that the build left out.
+      - name: Self-test
+        shell: bash
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          case "$RUNNER_OS" in
+            macOS) BIN="dist/RRational-Inspector.app/Contents/MacOS/RRational-Inspector" ;;
+            Windows) BIN="dist/RRational-Inspector/RRational-Inspector.exe" ;;
+            *) BIN="dist/RRational-Inspector/RRational-Inspector" ;;
+          esac
+          code=0
+          "$BIN" --self-test self-test.txt || code=$?
+          cat self-test.txt
+          exit $code
+
       - name: Package inspector (Windows)
         if: runner.os == 'Windows'
         run: |
           cd dist
-          # One-file mode produces RRational-Inspector.exe; one-folder mode
-          # produces RRational-Inspector/. Zip whichever exists.
-          if [ -f "RRational-Inspector.exe" ]; then
-            7z a -tzip ${{ matrix.artifact_name }}.zip RRational-Inspector.exe
-          else
-            7z a -tzip ${{ matrix.artifact_name }}.zip RRational-Inspector/
-          fi
+          7z a -tzip ${{ matrix.artifact_name }}.zip RRational-Inspector/
         shell: bash
 
       - name: Package inspector (macOS)
         if: runner.os == 'macOS'
+        # ditto keeps the links inside the .app
         run: |
           cd dist
-          if [ -f "RRational-Inspector" ]; then
-            zip -r ${{ matrix.artifact_name }}.zip RRational-Inspector
-          else
-            zip -r ${{ matrix.artifact_name }}.zip RRational-Inspector/
-          fi
+          ditto -c -k --keepParent RRational-Inspector.app ${{ matrix.artifact_name }}.zip
 
       - name: Package inspector (Linux)
         if: runner.os == 'Linux'
         run: |
           cd dist
-          if [ -f "RRational-Inspector" ]; then
-            tar -czf ${{ matrix.artifact_name }}.tar.gz RRational-Inspector
-          else
-            tar -czf ${{ matrix.artifact_name }}.tar.gz RRational-Inspector/
-          fi
+          tar -czf ${{ matrix.artifact_name }}.tar.gz RRational-Inspector/
 
       - name: Upload inspector artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact_name }}
           path: dist/${{ matrix.artifact_name }}${{ matrix.asset_ext }}
           retention-days: 30
 
   release:
-    # Wait for BOTH the Streamlit desktop build and the inspector build
-    # before drafting a release so a single tag publishes all platforms +
-    # both apps in one go.
+    # Wait for both apps, then draft a release with every build that worked. A
+    # failed build is named in the text, so it is seen before publishing.
     needs: [build, build-inspector]
     runs-on: ubuntu-24.04
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') }}
+    permissions:
+      contents: write  # Needed for creating releases
 
     steps:
       - name: Download all artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: artifacts/
+          merge-multiple: true
+
+      - name: Write the release text
+        run: |
+          missing=""
+          row() {
+            if [ -f "artifacts/$2" ]; then
+              echo "| $1 | \`$2\` | $3 |"
+            else
+              missing="$missing $2"
+              echo "::error::$2 was not built" >&2
+            fi
+          }
+          head="| Platform | File | Architecture |
+          |----------|------|--------------|"
+          {
+            echo "### Downloads"
+            echo
+            echo "**Inspector** (desktop app for viewing, correcting and analysing):"
+            echo
+            echo "$head"
+            row "Windows 10/11" RRational-Inspector-Windows.zip x86_64
+            row "macOS (Intel)" RRational-Inspector-macOS-Intel.zip x86_64
+            row "macOS (Apple Silicon)" RRational-Inspector-macOS-AppleSilicon.zip arm64
+            row "Linux (Ubuntu 24.04+, Debian 13+)" RRational-Inspector-Linux.tar.gz x86_64
+            echo
+            echo "**Streamlit app** in its own window:"
+            echo
+            echo "$head"
+            row "Windows 10/11" RRational-Windows.zip x86_64
+            row "macOS (Intel)" RRational-macOS-Intel.zip x86_64
+            row "macOS (Apple Silicon)" RRational-macOS-AppleSilicon.zip arm64
+            row "Linux (Ubuntu 24.04+, Debian 13+)" RRational-Linux.tar.gz x86_64
+            if [ -n "$missing" ]; then
+              echo
+              echo "> **Not built, check before publishing:**$missing"
+            fi
+            cat <<'EOF'
+
+          ### Installation
+
+          1. Download the archive for your platform and extract it
+          2. Start `RRational-Inspector` or `RRational`
+
+          No Python installation is required.
+
+          **Which macOS build?** Apple menu > **About This Mac**: `Apple M…` needs
+          **Apple Silicon**, `Intel Core …` needs **Intel**.
+
+          **macOS blocks the first start**, because the app is not signed. Run once in
+          Terminal: `xattr -dr com.apple.quarantine /path/to/RRational-Inspector.app`
+          EOF
+          } > body.md
+          cat body.md
 
       - name: Create Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           name: RRational ${{ github.ref_name }}
-          body: |
-            ## RRational ${{ github.ref_name }}
-
-            ### Downloads
-
-            **Streamlit desktop app** (full HRV workbench):
-
-            | Platform | File | Architecture |
-            |----------|------|--------------|
-            | Windows 10/11 | `RRational-Windows.zip` | x86_64 |
-            | macOS (Intel) | `RRational-macOS-Intel.zip` | x86_64 |
-            | macOS (Apple Silicon M1/M2/M3/M4) | `RRational-macOS-AppleSilicon.zip` | arm64 |
-            | Linux (Ubuntu 22.04+/Debian 12+) | `RRational-Linux.tar.gz` | x86_64 |
-
-            **Inspector** (lightweight PyQt6 signal browser):
-
-            | Platform | File | Architecture |
-            |----------|------|--------------|
-            | Windows 10/11 | `RRational-Inspector-Windows.zip` | x86_64 |
-            | macOS (Intel) | `RRational-Inspector-macOS-Intel.zip` | x86_64 |
-            | macOS (Apple Silicon M1/M2/M3/M4) | `RRational-Inspector-macOS-AppleSilicon.zip` | arm64 |
-            | Linux (Ubuntu 22.04+/Debian 12+) | `RRational-Inspector-Linux.tar.gz` | x86_64 |
-
-            ### Which macOS build do I need?
-
-            Click the Apple menu > **About This Mac** and check the **Chip** line:
-
-            - `Apple M1` / `M2` / `M3` / `M4` → download **Apple Silicon**
-            - `Intel Core …` → download **Intel**
-
-            Running the wrong build produces the error `Bad CPU type in executable`.
-
-            ### Installation
-
-            1. Download the archive for your platform
-            2. Extract the archive
-            3. Run `RRational` / `RRational-Inspector` (or the `.exe` on Windows)
-
-            **macOS note:** Because the app is not yet code-signed, macOS may
-            block it on first launch ("cannot be opened because the developer
-            cannot be verified"). Right-click the binary and choose
-            **Open**, or run once in Terminal:
-            `xattr -dr com.apple.quarantine /path/to/RRational`
-
-            The app opens in a native window — no Python installation required.
-
-            ---
-            *Built automatically from [${{ github.sha }}](https://github.com/${{ github.repository }}/commit/${{ github.sha }})*
-          files: |
-            artifacts/RRational-Windows/RRational-Windows.zip
-            artifacts/RRational-macOS-Intel/RRational-macOS-Intel.zip
-            artifacts/RRational-macOS-AppleSilicon/RRational-macOS-AppleSilicon.zip
-            artifacts/RRational-Linux/RRational-Linux.tar.gz
-            artifacts/RRational-Inspector-Windows/RRational-Inspector-Windows.zip
-            artifacts/RRational-Inspector-macOS-Intel/RRational-Inspector-macOS-Intel.zip
-            artifacts/RRational-Inspector-macOS-AppleSilicon/RRational-Inspector-macOS-AppleSilicon.zip
-            artifacts/RRational-Inspector-Linux/RRational-Inspector-Linux.tar.gz
+          body_path: body.md
+          files: artifacts/*
+          fail_on_unmatched_files: true
           draft: true  # Create as draft — review before publishing
           generate_release_notes: true
