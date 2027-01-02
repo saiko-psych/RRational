@@ -51,7 +51,7 @@ Basic physiological filtering removes impossible values:
 |-----------|---------|---------|
 | Minimum RR | 200 ms | Removes impossibly fast beats (> 300 BPM) |
 | Maximum RR | 2000 ms | Removes impossibly slow beats (< 30 BPM) |
-| Sudden change | disabled (100%) | A 100% threshold is a no-op; large beat-to-beat changes are handled by the NeuroKit2 artifact correction instead |
+| Sudden change | disabled (100%) | A 100% threshold is a no-op; large beat-to-beat changes are handled by the artifact correction instead |
 
 !!! note
     For VNS Analyse data, no cleaning is applied during import. Artifact detection is handled separately at analysis time, since VNS timestamps are cumulative and removing beats would distort the time axis.
@@ -75,14 +75,20 @@ Three interaction modes:
 
 RRational uses **time-based segmentation** (Quigley 2024): the recording is divided into fixed-length windows (default: 5 minutes), and artifact detection runs on each segment independently.
 
-**Algorithm**: Lipponen & Tarvainen (2019), implemented via NeuroKit2's `signal_fixpeaks`:
+**Algorithm**: Lipponen & Tarvainen (2019), own implementation (`rrational.cleaning.quality.find_artifacts`):
 
 1. Compute successive RR differences (dRR) and deviation from local median (mRR)
 2. Apply time-varying thresholds based on dRR and mRR distributions
 3. Classify each beat: normal, ectopic, long, short, missed, or extra
 4. Assign quality grade per segment (Excellent/Good/Moderate/Poor based on artifact rate)
 
-NeuroKit2 does not check the last two beats of its input. RRational therefore adds two beats behind each window for the detection: the next beats of the recording or, before a gap and at the end, mirrored ones. Fewer than 10 beats left after the last window are checked together with that window.
+Up to v0.9.3 RRational used NeuroKit2's `signal_fixpeaks` here. It marks two to seven times as many normal beats, so the correction removed real variability. The own version differs in three points; the [validation page](validation.md#4-artifact-detection) shows their effect:
+
+- **Thresholds from signed differences.** The paper prints an absolute value in Eq. 2 and 6, but its own statement that the threshold covers 99.95 % of normally distributed beats is only true without it.
+- **Both intervals of a misplaced, ectopic or extra beat are marked**, because such an error always changes two.
+- **A single long or short interval must deviate by at least 20 %** from the median of the 11 beats around it. A missed or extra beat changes an interval by much more; less than that is a real change of the heart rate. This rule is not part of the paper.
+
+For the detection, two beats are added behind each window: the next beats of the recording or, before a gap and at the end, mirrored ones. Fewer than 10 beats left after the last window are checked together with that window.
 
 **Detection scope options**:
 

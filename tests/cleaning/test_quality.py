@@ -183,20 +183,14 @@ class TestQualityBadge:
 class _FakeNK:
     """Minimal stand-in for neurokit2 returning canned results."""
 
-    def __init__(self, changepoints=None, fixpeaks_info=None, raise_exc=False):
+    def __init__(self, changepoints=None, raise_exc=False):
         self._cp = changepoints
-        self._info = fixpeaks_info
         self._raise = raise_exc
 
     def signal_changepoints(self, *a, **k):
         if self._raise:
             raise RuntimeError("boom")
         return self._cp
-
-    def signal_fixpeaks(self, *a, **k):
-        if self._raise:
-            raise RuntimeError("boom")
-        return self._info, None
 
 
 class TestQualityChangepoints:
@@ -255,12 +249,6 @@ class TestQualityChangepoints:
 # ---------------------------------------------------------------------------
 
 
-def _fake_fixpeaks(monkeypatch, info):
-    monkeypatch.setattr(
-        quality, "_get_neurokit", lambda: (_FakeNK(fixpeaks_info=info), True)
-    )
-
-
 class TestArtifactsFixpeaks:
     def test_short_input_is_passed_through(self):
         rr = [800] * 9
@@ -292,44 +280,39 @@ class TestArtifactsFixpeaks:
         assert 700 < res["corrected_rr"][350] < 900
 
     def test_interpolation_rules_including_edges(self, monkeypatch):
-        """Peaks-space k maps to RR index k-1; first/last beats copy their
-        single neighbour, interior beats take the mean of both neighbours,
-        and peaks index 0 (NK2's synthetic first interval) is ignored."""
+        """First/last beats copy their neighbour, others take the mean of both."""
         rr = [800, 810, 820, 830, 840, 850, 860, 870, 880, 890, 900, 910]
-        n = len(rr)
-        info = {
-            "ectopic": np.array([1, 5]),  # rr idx 0 and 4
-            "missed": [n],  # rr idx n-1 (last)
-            "extra": [0],  # synthetic -> ignored
-            "longshort": "garbage",  # non list/array -> treated as empty
-        }
-        _fake_fixpeaks(monkeypatch, info)
+        last = len(rr) - 1
+        found = {"ectopic": [0, 4], "missed": [last], "extra": [], "longshort": []}
+        monkeypatch.setattr(quality, "find_artifacts", lambda rr: found)
         res = quality.detect_artifacts_fixpeaks(rr)
 
-        assert res["artifacts"] == {"ectopic": 2, "missed": 1, "extra": 0, "longshort": 0}
-        assert res["artifact_indices"] == [0, 4, n - 1]
+        assert res["artifacts"] == {
+            "ectopic": 2,
+            "missed": 1,
+            "extra": 0,
+            "longshort": 0,
+        }
+        assert res["artifact_indices"] == [0, 4, last]
         c = res["corrected_rr"]
-        assert c[0] == 810  # copies right neighbour
+        assert c[0] == 810
         assert c[4] == (830 + 850) / 2
-        assert c[-1] == 900  # copies left neighbour
+        assert c[-1] == 900
         assert c[1:4] == rr[1:4] and c[5:-1] == rr[5:-1]
         assert res["correction_applied"] is True
 
-    def test_unusable_indices_are_reported_as_error(self, monkeypatch):
+    def test_error_returns_uncorrected(self, monkeypatch):
         """Never look like a recording without artifacts."""
-        _fake_fixpeaks(monkeypatch, {"ectopic": ["x", None, 3]})
-        res = quality.detect_artifacts_fixpeaks([800] * 12)
-        assert res["artifact_indices"] == [] and res["error"]
 
-    def test_neurokit_error_returns_uncorrected(self, monkeypatch):
-        monkeypatch.setattr(
-            quality, "_get_neurokit", lambda: (_FakeNK(raise_exc=True), True)
-        )
+        def broken(rr):
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(quality, "find_artifacts", broken)
         rr = [800] * 20
         res = quality.detect_artifacts_fixpeaks(rr)
         assert res["corrected_rr"] is rr and res["correction_applied"] is False
-        assert res["error"]
-        assert res["error"]
+        assert res["artifact_indices"] == []
+        assert "boom" in res["error"]
 
 
 # ---------------------------------------------------------------------------

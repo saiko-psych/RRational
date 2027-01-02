@@ -47,8 +47,8 @@ def _open(tmp_path):
 
 
 @pytest.fixture
-def app(tmp_path, monkeypatch):
-    shutil.copytree(DEMO, tmp_path / "raw")
+def app(tmp_path, monkeypatch, copy_demo):
+    copy_demo(tmp_path / "raw")
     monkeypatch.setattr(persistence, "PARTICIPANT_EVENTS_FILE", tmp_path / "pe.yml")
     monkeypatch.setattr(sys, "argv", ["app.py", "--test-mode"])
     at = _open(tmp_path)
@@ -416,7 +416,7 @@ def test_changes_in_a_section_that_is_not_detected_again(app, tmp_path, button):
         return {"original_idx": i, "plot_idx": i, "rr_value": rr[i]}
 
     a, _ = BOUNDS["late"]
-    old, new = a + 500, a + 700
+    old, new = a + 500, a + 720
     found = _detect(app, "all_validated")["sections_results"]["late"]
     excluded = found["artifact_indices"][0] + a
     app.session_state[f"manual_artifacts_{PID}"] = [mark(old)]

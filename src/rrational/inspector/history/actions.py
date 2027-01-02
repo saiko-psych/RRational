@@ -79,8 +79,8 @@ class DetectArtifacts(Action):
     pid: str | None = None  # optional context for batch flows
 
     def to_python(self) -> str:
-        # Round 31 — replay fidelity: the GUI's artifact detection is the
-        # NeuroKit2 Kubios algorithm (detect_artifacts), NOT the
+        # Round 31 — replay fidelity: the GUI's artifact detection is
+        # detect_artifacts, NOT the
         # basic threshold filter. The old to_python() always emitted
         # clean_rr_intervals regardless of self.method, so a session that
         # used Kubios detection silently replayed as basic threshold
@@ -97,7 +97,7 @@ class DetectArtifacts(Action):
             "import numpy as np\n"
             "from rrational.inspector.data_loader import beat_times\n"
             "from rrational.inspector.preprocessing import detect_artifacts\n"
-            f"# NeuroKit2 Kubios artifact detection (method={self.method!r}),\n"
+            f"# Artifact detection after Lipponen & Tarvainen (method={self.method!r}),\n"
             "# separately for each segment between two recording gaps\n"
             "_rr_ms = np.array([iv.rr_ms for iv in rr_intervals], dtype=float)\n"
             "_detection = detect_artifacts(_rr_ms, beat_times(rr_intervals))\n"

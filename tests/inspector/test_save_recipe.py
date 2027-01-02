@@ -245,7 +245,7 @@ def test_recipe_finds_the_same_artifacts_as_the_app():
 
     rng = np.random.default_rng(3)
     v = np.concatenate([rng.normal(900, 40, 100), rng.normal(450, 4, 100)])
-    v[[99, 160]] = [1600, 520]
+    v[[99, 160]] = [1600, 620]
     seconds = np.cumsum(v) / 1000 + 60 * (np.arange(200) >= 100)
     start = datetime(2025, 1, 1, tzinfo=timezone.utc)
     beats = [

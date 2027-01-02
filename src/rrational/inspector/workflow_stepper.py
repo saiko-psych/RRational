@@ -48,7 +48,7 @@ STEP_MIN_WIDTH = 66
 # Long-form hover text — explains what each step actually does.
 STEP_TOOLTIPS: dict[int, str] = {
     1: "Load raw recording — opens a participant file from disk",
-    2: "Detect artifacts — runs the NeuroKit2 Lipponen 2019 algorithm",
+    2: "Detect artifacts — runs the Lipponen 2019 algorithm",
     3: "Review & correct — inspect markers, manually toggle outliers",
     4: "Save .rrational — export the corrected segment as a v2 file",
 }

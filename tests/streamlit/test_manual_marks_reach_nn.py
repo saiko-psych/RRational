@@ -6,7 +6,6 @@ interpolated and a marked beat stayed raw, while the file claimed otherwise.
 
 from __future__ import annotations
 
-import shutil
 import sys
 from pathlib import Path
 
@@ -20,7 +19,6 @@ from rrational.gui.rrational_export import load_rrational_v2  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
 APP_PATH = REPO / "src" / "rrational" / "gui" / "app.py"
-DEMO = REPO / "data" / "demo" / "hrv_logger"
 PID = "0001CTRL"
 T = 180.0
 
@@ -30,8 +28,8 @@ def _by_key(widgets, prefix):
 
 
 @pytest.fixture
-def app(tmp_path, monkeypatch):
-    shutil.copytree(DEMO, tmp_path / "raw")
+def app(tmp_path, monkeypatch, copy_demo):
+    copy_demo(tmp_path / "raw")
     monkeypatch.setattr(persistence, "PARTICIPANT_EVENTS_FILE", tmp_path / "pe.yml")
     monkeypatch.setattr(sys, "argv", ["app.py", "--test-mode"])
     at = AppTest.from_file(str(APP_PATH), default_timeout=T)

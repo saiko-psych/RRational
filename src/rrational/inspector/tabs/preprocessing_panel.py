@@ -119,7 +119,7 @@ class PreprocessingPanel(QWidget):
 
         self._detect_btn = QPushButton("Detect artifacts")
         self._detect_btn.setToolTip(
-            "Run NeuroKit2 Kubios algorithm on the active dataset's RR series"
+            "Run the Lipponen 2019 algorithm on the active dataset's RR series"
         )
         # Primary action of the panel: amber-accent variant from the QSS theme.
         self._detect_btn.setProperty("primary", True)
