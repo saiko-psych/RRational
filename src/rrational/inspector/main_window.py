@@ -29,6 +29,7 @@ from qtpy.QtWidgets import (
     QTabWidget,
 )
 
+from rrational import __version__
 from rrational.gui.project import (
     ProjectManager,
     add_recent_project,
@@ -1325,13 +1326,14 @@ class MainWindow(QMainWindow):
         QMessageBox.about(
             self,
             "About RRational",
-            "<h3>RRational</h3>"
+            f"<h3>RRational {__version__}</h3>"
             "<p>Scrollable RR-interval browser for the RRational HRV toolkit.</p>"
             "<p>Built with PyQtGraph + PySide6. Architecture inspired by "
             "<a href='https://github.com/mne-tools/mne-qt-browser'>mne-qt-browser</a> "
             "and <a href='https://github.com/cbrnr/mnelab'>MNELAB</a>.</p>"
             "<p>Project: <a href='https://github.com/saiko-psych/rrational'>"
-            "github.com/saiko-psych/rrational</a></p>",
+            "github.com/saiko-psych/rrational</a></p>"
+            "<p>License: Apache 2.0</p>",
         )
 
     def _build_toolbar(self) -> None:

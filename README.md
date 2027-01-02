@@ -2,7 +2,7 @@
 
 <div align="center">
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Python 3.11-3.13](https://img.shields.io/badge/python-3.11--3.13-blue.svg)](https://www.python.org/downloads/)
 [![Version](https://img.shields.io/badge/version-0.9.3-green.svg)](CHANGELOG.md)
 [![Tests](https://github.com/saiko-psych/RRational/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/saiko-psych/RRational/actions/workflows/tests.yml)
@@ -85,4 +85,4 @@ Found a bug or have a feature idea? Check [existing issues](https://github.com/s
 
 ## License
 
-[MIT License](LICENSE) — free for academic and commercial use.
+[Apache License 2.0](LICENSE) — free for academic and commercial use.

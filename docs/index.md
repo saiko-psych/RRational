@@ -101,4 +101,4 @@ If you use RRational in your research, please cite:
 
 ---
 
-*RRational is [MIT licensed](https://github.com/saiko-psych/rrational/blob/main/LICENSE) — free for academic and commercial use.*
+*RRational is licensed under [Apache 2.0](https://github.com/saiko-psych/rrational/blob/main/LICENSE) — free for academic and commercial use.*
