@@ -8,7 +8,8 @@ from typing import Iterable, Mapping
 
 import yaml
 
-DEFAULT_SECTIONS_PATH = Path("config/sections.yml")
+# Part of the package, so it is found from any working directory
+DEFAULT_SECTIONS_PATH = Path(__file__).with_name("sections.yml")
 
 
 @dataclass(slots=True)

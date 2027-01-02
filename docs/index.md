@@ -84,7 +84,7 @@ It provides an interactive Streamlit GUI for importing, inspecting, cleaning, an
 [:material-github: **Source Code**](https://github.com/saiko-psych/rrational){ .md-button }
 
 !!! info "Standalone App"
-    RRational is available as a standalone desktop application for **Windows**, **macOS**, and **Linux** — no Python installation required. Download from the [Releases page](https://github.com/saiko-psych/rrational/releases).
+    The [Inspector](getting-started/inspector.md) is available as a standalone desktop application for **Windows**, **macOS**, and **Linux** — no Python installation required. Download from the [Releases page](https://github.com/saiko-psych/rrational/releases).
 
 ## Getting Help
 

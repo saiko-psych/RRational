@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 from typing import Iterable
 
+from rrational.config.sections import DEFAULT_SECTIONS_PATH
 from rrational.segments import scan_sections
 
 
@@ -46,7 +47,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--sections-config",
-        default=Path("config/sections.yml"),
+        default=DEFAULT_SECTIONS_PATH,
         type=Path,
         help="Alternative sections.yml path for custom studies.",
     )

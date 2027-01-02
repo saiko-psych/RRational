@@ -1,10 +1,9 @@
-from pathlib import Path
-
+from rrational.config.sections import DEFAULT_SECTIONS_PATH
 from rrational.segments import SectionNormalizer
 
 
 def build_normalizer() -> SectionNormalizer:
-    return SectionNormalizer.from_yaml(Path("config/sections.yml"))
+    return SectionNormalizer.from_yaml(DEFAULT_SECTIONS_PATH)
 
 
 def test_normalize_ruhs_variations():

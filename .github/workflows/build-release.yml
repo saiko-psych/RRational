@@ -14,7 +14,9 @@ permissions:
   contents: read
 
 jobs:
-  build:
+  # The Inspector, built by PyInstaller from inspector.spec. The Streamlit app is
+  # not packaged: it ran from the source tree only (folder picker, demo data).
+  build-inspector:
     strategy:
       fail-fast: false
       matrix:
@@ -23,171 +25,6 @@ jobs:
           # or toolchain migrations between releases. Bump deliberately. A job
           # for a runner that GitHub has retired waits 24 hours and blocks the
           # release: https://github.com/actions/runner-images#available-images
-          - os: windows-2022
-            artifact_name: RRational-Windows
-            asset_ext: .zip
-            arch_label: x86_64
-          - os: macos-15-intel
-            artifact_name: RRational-macOS-Intel
-            asset_ext: .zip
-            arch_label: x86_64
-          - os: macos-15           # Apple Silicon (arm64)
-            artifact_name: RRational-macOS-AppleSilicon
-            asset_ext: .zip
-            arch_label: arm64
-          - os: ubuntu-24.04
-            artifact_name: RRational-Linux
-            asset_ext: .tar.gz
-            arch_label: x86_64
-
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
-    name: Build (${{ matrix.os }} / ${{ matrix.arch_label }})
-
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Set up Python
-        uses: actions/setup-python@v7
-        with:
-          python-version: '3.11'
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v10.4.2
-
-      - name: Install dependencies
-        # Build tools pinned to prevent surprise breakage from upstream releases.
-        # Bump deliberately after testing.
-        run: |
-          uv sync
-          uv pip install 'pyinstaller>=6.10,<7.0' 'streamlit-desktop-app>=0.2.0,<1.0'
-
-      # Linux: Install system dependencies for pywebview
-      - name: Install Linux dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libgirepository1.0-dev \
-            gir1.2-webkit2-4.1 \
-            python3-gi \
-            python3-gi-cairo
-
-      - name: Build desktop app
-        run: |
-          uv run streamlit-desktop-app build \
-            src/rrational/gui/app.py \
-            --name RRational \
-            --pyinstaller-options \
-              --collect-all streamlit \
-              --collect-all streamlit_plotly_events \
-              --collect-all plotly \
-              --collect-all pywebview \
-              --hidden-import neurokit2 \
-              --hidden-import neurokit2.hrv \
-              --hidden-import neurokit2.signal \
-              --hidden-import scipy.signal \
-              --hidden-import scipy.interpolate \
-              --hidden-import scipy.stats \
-              --hidden-import scipy.special \
-              --hidden-import yaml \
-              --hidden-import rrational \
-              --hidden-import rrational.gui \
-              --hidden-import rrational.gui.tabs \
-              --hidden-import rrational.gui.plots \
-              --hidden-import rrational.analysis \
-              --hidden-import rrational.cleaning \
-              --hidden-import rrational.io \
-              --hidden-import rrational.prep \
-              --hidden-import rrational.segments \
-              --add-data "src/rrational/gui/assets${{ runner.os == 'Windows' && ';' || ':' }}rrational/gui/assets" \
-              --add-data "data/demo${{ runner.os == 'Windows' && ';' || ':' }}data/demo" \
-              --noconfirm
-        shell: bash
-
-      # Sanity check: verify the built binary matches the expected architecture.
-      # Catches silent runner drift (e.g., macos-latest switching ARM→Intel) and
-      # any future cross-arch build misconfiguration. Fails the job on mismatch.
-      - name: Verify binary architecture (macOS/Linux)
-        if: runner.os != 'Windows'
-        shell: bash
-        run: |
-          BIN="dist/RRational/RRational"
-          echo "=== file $BIN ==="
-          file "$BIN"
-          EXPECTED="${{ matrix.arch_label }}"
-          # Linux writes x86-64, macOS x86_64
-          if ! file "$BIN" | tr - _ | grep -qi "$EXPECTED"; then
-            echo "::error::Architecture mismatch: expected $EXPECTED, file output above."
-            exit 1
-          fi
-          echo "OK: binary is $EXPECTED"
-
-      # Starts the packaged app and waits until it answers
-      - name: Start test (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          xvfb-run -a dist/RRational/RRational > start.log 2>&1 &
-          pid=$!
-          for _ in $(seq 60); do
-            sleep 2
-            for port in $(ss -ltnH | awk '{print $4}' | sed 's/.*://' | sort -u); do
-              if [ "$(curl -s -m 2 "http://localhost:$port/_stcore/health")" = ok ]; then
-                sleep 10  # the window opens after the server
-                cat start.log
-                kill -0 $pid && exit 0
-                echo "::error::The app closed right after the start"
-                exit 1
-              fi
-            done
-          done
-          cat start.log
-          echo "::error::The app did not answer within two minutes"
-          exit 1
-
-      # Package the build output
-      - name: Package (Windows)
-        if: runner.os == 'Windows'
-        run: |
-          cd dist
-          7z a -tzip ${{ matrix.artifact_name }}.zip RRational/
-        shell: bash
-
-      - name: Package (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          cd dist
-          zip -qry ${{ matrix.artifact_name }}.zip RRational/
-
-      - name: Package (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          cd dist
-          tar -czf ${{ matrix.artifact_name }}.tar.gz RRational/
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: ${{ matrix.artifact_name }}
-          path: dist/${{ matrix.artifact_name }}${{ matrix.asset_ext }}
-          retention-days: 30
-
-  # ------------------------------------------------------------------
-  # Inspector standalone build (PyInstaller + inspector.spec).
-  #
-  # Mirrors the Streamlit `build` job's matrix and runner pinning so a
-  # single tag push produces BOTH a Streamlit desktop bundle and a
-  # PyQt6 inspector bundle for every platform.
-  #
-  # Kept as a separate job (rather than added as a matrix include) so a
-  # transient PyInstaller failure on the inspector side does not block
-  # the Streamlit build, and vice versa. Both jobs feed the same release.
-  # ------------------------------------------------------------------
-  build-inspector:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
           - os: windows-2022
             artifact_name: RRational-Inspector-Windows
             asset_ext: .zip
@@ -222,8 +59,7 @@ jobs:
 
       - name: Install dependencies (inspector extras + PyInstaller)
         # The inspector optional-dependencies group brings PySide6, pyqtgraph,
-        # qtpy. PyInstaller is pinned to the same range as the Streamlit job
-        # so both bundles ship with a known-good bootloader.
+        # qtpy. PyInstaller is pinned to prevent surprises from new releases.
         run: |
           uv sync --extra inspector
           uv pip install 'pyinstaller>=6.10,<7.0'
@@ -251,7 +87,7 @@ jobs:
         shell: bash
 
       # Sanity check: confirm the built artifact matches the matrix arch.
-      # Mirrors the equivalent check in the Streamlit build job.
+      # Catches silent runner drift, e.g. from ARM to Intel.
       - name: Verify inspector binary architecture (macOS/Linux)
         if: runner.os != 'Windows'
         shell: bash
@@ -316,9 +152,9 @@ jobs:
           retention-days: 30
 
   release:
-    # Wait for both apps, then draft a release with every build that worked. A
+    # Wait for all platforms, then draft a release with every build that worked. A
     # failed build is named in the text, so it is seen before publishing.
-    needs: [build, build-inspector]
+    needs: [build-inspector]
     runs-on: ubuntu-24.04
     if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') }}
     permissions:
@@ -347,21 +183,11 @@ jobs:
           {
             echo "### Downloads"
             echo
-            echo "**Inspector** (desktop app for viewing, correcting and analysing):"
-            echo
             echo "$head"
             row "Windows 10/11" RRational-Inspector-Windows.zip x86_64
             row "macOS (Intel)" RRational-Inspector-macOS-Intel.zip x86_64
             row "macOS (Apple Silicon)" RRational-Inspector-macOS-AppleSilicon.zip arm64
             row "Linux (Ubuntu 24.04+, Debian 13+)" RRational-Inspector-Linux.tar.gz x86_64
-            echo
-            echo "**Streamlit app** in its own window:"
-            echo
-            echo "$head"
-            row "Windows 10/11" RRational-Windows.zip x86_64
-            row "macOS (Intel)" RRational-macOS-Intel.zip x86_64
-            row "macOS (Apple Silicon)" RRational-macOS-AppleSilicon.zip arm64
-            row "Linux (Ubuntu 24.04+, Debian 13+)" RRational-Linux.tar.gz x86_64
             if [ -n "$missing" ]; then
               echo
               echo "> **Not built, check before publishing:**$missing"
@@ -371,7 +197,7 @@ jobs:
           ### Installation
 
           1. Download the archive for your platform and extract it
-          2. Start `RRational-Inspector` or `RRational`
+          2. Start `RRational-Inspector`
 
           No Python installation is required.
 

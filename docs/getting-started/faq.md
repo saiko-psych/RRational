@@ -175,11 +175,9 @@ Yes. When you switch to dark mode, all plot colors are automatically lightened f
 
 The standalone app is not signed with an Apple Developer certificate. macOS Gatekeeper blocks unsigned apps by default.
 
-**Fix:** Right-click `RRational.app` → **Open** (not double-click). Click **Open** in the dialog. This only needs to be done once.
-
-**Alternative:** Open Terminal and run:
+**Fix:** Open Terminal and run once:
 ```bash
-xattr -cr /path/to/RRational.app
+xattr -dr com.apple.quarantine /path/to/RRational-Inspector.app
 ```
 
 ### Why is the app slow to start?

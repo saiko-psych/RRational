@@ -31,7 +31,7 @@ a = Analysis(
         *collect_submodules("rrational.io"),
         *collect_submodules("rrational.prep"),
     ],
-    # Only used by the Streamlit app; pyarrow alone is 130 MB
+    # Not used here; pyarrow alone is 130 MB
     excludes=["streamlit", "pyarrow", "tkinter", "PyQt5", "PyQt6"],
 )
 pyz = PYZ(a.pure)
